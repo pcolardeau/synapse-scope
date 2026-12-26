@@ -3,8 +3,10 @@
 use std::ops::Range;
 
 use crate::dims::{HEAD_SIZE, HEADS, KV_HEADS, LAYERS, NEURONS, ROPE_BASE, VOCABULARY, WIDTH};
+use crate::engine::Residual;
 use crate::gguf::{GgufError, Header, TensorKind};
-use crate::tokenizer::{Tokenizer, TokenizerError};
+use crate::kernel::HalfTable;
+use crate::tokenizer::{TokenId, Tokenizer, TokenizerError};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ModelError {
@@ -24,28 +26,27 @@ pub enum ModelError {
     TensorCount { expected: usize, found: usize },
 }
 
-/// Where one layer's tensors are in the file.
+/// One layer's norm weights, and where its matrices are in the file.
 #[derive(Debug, Clone)]
-#[expect(dead_code, reason = "the engine reads these from milestone 2 on")]
 pub(crate) struct LayerTensors {
-    pub attn_norm: Range<usize>,
+    pub attn_norm: Residual,
     pub attn_q: Range<usize>,
     pub attn_k: Range<usize>,
     pub attn_v: Range<usize>,
     pub attn_output: Range<usize>,
-    pub ffn_norm: Range<usize>,
+    pub ffn_norm: Residual,
     pub ffn_gate: Range<usize>,
     pub ffn_up: Range<usize>,
     pub ffn_down: Range<usize>,
 }
 
 #[derive(Debug)]
-#[expect(dead_code, reason = "the engine reads the tensors from milestone 2 on")]
 pub struct Model {
     bytes: Vec<u8>,
-    token_embd: Range<usize>,
-    output_norm: Range<usize>,
-    layers: Vec<LayerTensors>,
+    pub(crate) token_embd: Range<usize>,
+    pub(crate) output_norm: Residual,
+    pub(crate) layers: Vec<LayerTensors>,
+    pub(crate) half: HalfTable,
     tokenizer: Tokenizer,
 }
 
@@ -63,9 +64,14 @@ impl Model {
                 .map(|t| t.bytes.clone())
                 .ok_or(ModelError::Tensor(name))
         };
+        // Copied out, because tensors in the file may not be aligned for `f32`.
+        let norm = |name: String| -> Result<Residual, ModelError> {
+            let (words, _) = bytes[find(name, TensorKind::F32, &[WIDTH])?].as_chunks::<4>();
+            Ok(std::array::from_fn(|i| f32::from_le_bytes(words[i])))
+        };
         let layers = (0..LAYERS)
             .map(|l| {
-                let norm = |part| find(format!("blk.{l}.{part}.weight"), TensorKind::F32, &[WIDTH]);
+                let norm = |part| norm(format!("blk.{l}.{part}.weight"));
                 let matrix = |part, columns, rows| {
                     let name = format!("blk.{l}.{part}.weight");
                     find(name, TensorKind::Q4_1, &[columns, rows])
@@ -89,7 +95,7 @@ impl Model {
             TensorKind::Q8_0,
             &[WIDTH, VOCABULARY],
         )?;
-        let output_norm = find("output_norm.weight".into(), TensorKind::F32, &[WIDTH])?;
+        let output_norm = norm("output_norm.weight".into())?;
 
         // A separate output head, for example, would change the results without a word.
         let expected = 2 + 9 * LAYERS;
@@ -109,8 +115,21 @@ impl Model {
             token_embd,
             output_norm,
             layers,
+            half: HalfTable::new(),
             tokenizer,
         })
+    }
+
+    pub(crate) fn data(&self, range: &Range<usize>) -> &[u8] {
+        &self.bytes[range.clone()]
+    }
+
+    /// The compressed embedding of one token.
+    pub(crate) fn embedding_row(&self, token: TokenId) -> Option<&[u8]> {
+        let table = self.data(&self.token_embd);
+        table
+            .chunks_exact(table.len() / VOCABULARY)
+            .nth(token as usize)
     }
 
     pub fn tokenizer(&self) -> &Tokenizer {

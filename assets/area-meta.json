@@ -1,0 +1,1 @@
+{"base": [0.5894, 0.6034, 0.5531, 0.5588, 0.5615, 0.5505, 0.595], "note": "To build the areas, 60 chats on six topics were run through the model and each neuron was filed under the topic it responded to most. In 24 further chats, the matching area lit up most every time. About half the neurons showed no clear favorite and sit in the General core."}

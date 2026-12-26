@@ -2,12 +2,19 @@
 //!
 //! This crate does no I/O and has no web dependencies.
 
+pub mod areas;
 pub mod chat;
+pub mod engine;
 pub mod gguf;
+mod kernel;
 pub mod model;
+pub mod predict;
 pub mod tokenizer;
 
+pub use areas::{Area, AreaMap, NeuronGains};
+pub use engine::{EngineError, Residual, Session};
 pub use model::{Model, ModelError};
+pub use predict::{NeuronId, Sign, TokenProb, lens, pushes};
 pub use tokenizer::{TokenId, Tokenizer, Utf8Stream};
 
 /// Dimensions of the one model this project supports.

@@ -1,28 +1,10 @@
 //! Tests against the real model file and the supplied fixtures.
-//! Run `cargo xtask fetch-model` once first.
 
-use std::sync::LazyLock;
+mod common;
 
-use serde_json::Value;
+use common::{FILE, MODEL, fixture, numbers};
 use synapse_core::chat::{Prompt, TokenRole};
-use synapse_core::{Model, ModelError, TokenId, Utf8Stream};
-
-const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
-
-static FILE: LazyLock<Vec<u8>> = LazyLock::new(|| {
-    std::fs::read(format!("{ROOT}models/SmolLM2-135M-Instruct.Q4_1.gguf"))
-        .expect("the model is missing: run `cargo xtask fetch-model`")
-});
-static MODEL: LazyLock<Model> = LazyLock::new(|| Model::from_gguf(FILE.clone()).unwrap());
-
-fn fixture(name: &str) -> Value {
-    let text = std::fs::read_to_string(format!("{ROOT}fixtures/{name}.json")).unwrap();
-    serde_json::from_str(&text).unwrap()
-}
-
-fn numbers(value: &Value) -> Vec<TokenId> {
-    serde_json::from_value(value.clone()).unwrap()
-}
+use synapse_core::{Model, ModelError, Utf8Stream};
 
 #[test]
 fn tokenizer_matches_the_fixture() {

@@ -10,5 +10,6 @@ name = "synapse"
 path = "src/main.rs"
 
 [dependencies]
+anyhow.workspace = true
 clap.workspace = true
 synapse-core.workspace = true
