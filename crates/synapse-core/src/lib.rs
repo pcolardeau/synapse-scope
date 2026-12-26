@@ -2,6 +2,14 @@
 //!
 //! This crate does no I/O and has no web dependencies.
 
+pub mod chat;
+pub mod gguf;
+pub mod model;
+pub mod tokenizer;
+
+pub use model::{Model, ModelError};
+pub use tokenizer::{TokenId, Tokenizer, Utf8Stream};
+
 /// Dimensions of the one model this project supports.
 pub mod dims {
     pub const LAYERS: usize = 30;
@@ -12,6 +20,8 @@ pub mod dims {
     pub const KV_HEADS: usize = 3;
     pub const HEAD_SIZE: usize = 64;
     pub const VOCABULARY: usize = 49_152;
+    pub const ROPE_BASE: f32 = 100_000.0;
+    pub const NORM_EPSILON: f32 = 1e-5;
     /// Context used here. The model allows 8,192.
     pub const CONTEXT: usize = 512;
 
