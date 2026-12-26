@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["reference"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+synapse-core = { path = "crates/synapse-core" }
+synapse-protocol = { path = "crates/synapse-protocol" }
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+js-sys = "0.3.108"
+leptos = { version = "0.8.23", features = ["csr"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+# The system TLS library: the default needs a C compiler to build.
+ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
+# Exact, because the wasm-bindgen command-line tool must be the same version.
+wasm-bindgen = "=0.2.131"
+web-sys = "0.3.108"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

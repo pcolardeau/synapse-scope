@@ -1,0 +1,5 @@
+// run the real worker in Node
+const fs=require('fs'),vm=require('vm');module.exports=async()=>{const out=[];let wake;const g={TextEncoder,TextDecoder,WebAssembly,setTimeout,Math,console,postMessage:m=>{out.push(m);if(/ready|done|error|pushes/.test(m.type))wake?.()}};g.importScripts=f=>vm.runInContext(fs.readFileSync('site/'+f,'utf8').replace(/^const DIM/m,'var DIM').replace(/^class (\w+)/gm,'var $1 = class $1'),g);vm.createContext(g);vm.runInContext(fs.readFileSync('site/worker.js','utf8'),g);
+const mb=fs.readFileSync('site/map.bin'),b=mb.buffer.slice(mb.byteOffset,mb.byteOffset+mb.length),N=46080;
+const area=new Uint8Array(b,(N+270)*4,N);const call=async m=>{out.length=0;const p=new Promise(r=>wake=r);g.onmessage({data:m});await p;return out.slice()};
+await call({type:'load',tok:JSON.parse(fs.readFileSync('site/tok.json')),wasm:fs.readFileSync('site/engine.wasm'),weights:[0,1,2,3].map(i=>fs.readFileSync(`site/weights-${i}.bin`)),rms:new Float32Array(b,0,N),headRms:new Float32Array(b,N*4,270),area,sel:new Uint8Array(b,(N+270)*4+N,N)});return {call,g,area}};

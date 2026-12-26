@@ -1,0 +1,13 @@
+[package]
+name = "synapse-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+js-sys.workspace = true
+synapse-protocol.workspace = true
+wasm-bindgen.workspace = true
+web-sys = { workspace = true, features = ["DedicatedWorkerGlobalScope", "MessageEvent"] }

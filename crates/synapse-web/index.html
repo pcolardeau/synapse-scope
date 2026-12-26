@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Synapse Scope</title>
+    <link data-trunk rel="css" href="styles.css">
+    <link data-trunk rel="rust" href="Cargo.toml" data-bin="synapse-web" data-wasm-opt="3">
+    <link data-trunk rel="rust" href="../synapse-worker/Cargo.toml" data-bin="synapse-worker" data-type="worker" data-bindgen-target="web" data-loader-shim data-wasm-opt="3" data-wasm-opt-params="--enable-simd">
+  </head>
+  <body></body>
+</html>

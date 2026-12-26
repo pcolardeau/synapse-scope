@@ -1,0 +1,3 @@
+(async()=>{const fs=require('fs'),{call}=await require('./wk.js')();const q='I feel nervous about my new job in Paris';const o=await call({type:'ask',text:q,silenced:[],fresh:true,limit:+process.argv[2]||60});
+const f=o.filter(m=>m.frame).map(m=>m.frame);console.log(f.filter(x=>x.role==2).map(x=>x.text).join(''));const B=[];const J=f.map(({act,head,att,id,...r})=>{B.push(Buffer.from(act.buffer),Buffer.from(head),Buffer.from(att));r.top=undefined;r.lens=r.lens.map(([l,w,p])=>[l,w,+p.toFixed(3)]);return r});
+fs.writeFileSync('site/demo.bin',Buffer.concat(B));fs.writeFileSync('site/demo.json','[\n'+J.map(x=>JSON.stringify(x)).join(',\n')+'\n]');})()

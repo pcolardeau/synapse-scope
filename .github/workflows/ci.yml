@@ -1,0 +1,51 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  MODEL_SHA256: b179c9523d0e6a0f98a330c7562b682750a6f8c8c15e5bc70ea373728110db53
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models
+          key: model-${{ env.MODEL_SHA256 }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo xtask fetch-model
+      - run: cargo test --locked --workspace
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -p synapse-core -p synapse-protocol -p synapse-worker -p synapse-web -- -D warnings
+      - name: Install Trunk, wasm-bindgen and wasm-opt
+        run: |
+          get() {
+            curl -fsSL --retry 3 -o tool.tgz "$1"
+            echo "$2  tool.tgz" | sha256sum -c
+            tar -xzf tool.tgz -C "$RUNNER_TEMP/tools"
+          }
+          mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP"
+          get https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz 755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797
+          get https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.131/wasm-bindgen-0.2.131-x86_64-unknown-linux-musl.tar.gz 98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862
+          get https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/tools/wasm-bindgen-0.2.131-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/tools/binaryen-version_134.a/bin" >> "$GITHUB_PATH"
+      - run: trunk build --release --locked --offline=false
+        working-directory: crates/synapse-web
