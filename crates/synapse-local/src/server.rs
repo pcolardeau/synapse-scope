@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use synapse_protocol::local::{
-    self, Again, Ask, Compare, GuardAsk, GuardInfo, ModelInfo, Readiness, Update,
+    self, Again, Ask, Compare, GuardAsk, GuardInfo, ModelInfo, Readiness, Swapped, Update,
 };
 
 use crate::certainty;
@@ -18,6 +18,7 @@ use crate::lesson;
 use crate::llama::Llama;
 use crate::ollama::{Ollama, Tag};
 use crate::shelf::Shelf;
+use crate::swap;
 
 const LONGEST_BODY: usize = 1 << 20;
 
@@ -94,6 +95,7 @@ impl Server {
                     "/api/open" => self.open(&serde_json::from_slice(&request.body)?, &mut tell),
                     "/api/setup" => self.setup(&serde_json::from_slice(&request.body)?, &mut tell),
                     "/api/guard" => self.guard(&serde_json::from_slice(&request.body)?, &mut tell),
+                    "/api/swap" => self.swap(&serde_json::from_slice(&request.body)?, &mut tell),
                     "/api/certainty" => {
                         self.certainty(&serde_json::from_slice(&request.body)?, &mut tell)
                     }
@@ -229,6 +231,26 @@ impl Server {
             *session = Some(fresh);
         }
         tell(Update::Ready)
+    }
+
+    /// Asks one question twice over, with one detail swapped.
+    fn swap(&self, swapped: &Swapped, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = session.as_mut().context("no model is loaded")?;
+        tell(Update::Status("Asking it both ways…".into()))?;
+        let name = session.name.clone();
+        let (replay, lesson, _) = session.parts();
+        let found = swap::compare(
+            &self.ollama,
+            replay,
+            lesson,
+            &name,
+            &swapped.question,
+            &swapped.first,
+            &swapped.second,
+            &mut |part| tell(Update::Progress(part)),
+        )?;
+        tell(Update::Swap(found))
     }
 
     /// Asks one question several times over and marks the claims that do not hold.

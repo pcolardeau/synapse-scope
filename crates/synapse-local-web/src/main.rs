@@ -5,6 +5,7 @@ mod client;
 mod guard;
 mod origin;
 mod panels;
+mod swap;
 mod viewer;
 
 use leptos::prelude::*;
@@ -25,6 +26,7 @@ use panels::{
     Agreement, Areas, Composer, Conversation, Heads, NextWord, TheResponse, Transport, Units,
     WhatIsReal,
 };
+use swap::Biased;
 use viewer::Viewer;
 
 impl Source for Scope {
@@ -261,6 +263,7 @@ fn App() -> impl IntoView {
                 <Agreement scope newer=anatomy.newer/>
                 </div>
                 <Knows scope/>
+                <Biased scope/>
                 <Guardrail scope/>
                 <Altered scope anatomy=anatomy.clone()/>
                 <WhatIsReal anatomy/>

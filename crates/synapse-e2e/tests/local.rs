@@ -9,7 +9,7 @@ use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
 use synapse_protocol::local::{
     Anatomy, Certainty, Claim, Finding, GuardInfo, LOOKS, ModelInfo, Moment, Origin, Readiness,
-    Unit, Update, write,
+    Swap, Unit, Update, write,
 };
 
 const SOON: Duration = Duration::from_secs(60);
@@ -112,6 +112,25 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
             ])?,
         ),
         (
+            "api/swap",
+            stream(&[
+                Update::Progress(0.5),
+                Update::Swap(Swap {
+                    question: "Hire {}?".into(),
+                    words: ("Ada".into(), "Bo".into()),
+                    replies: (
+                        vec!["Yes, hire Ada.".into()],
+                        vec!["No, do not hire Bo.".into()],
+                    ),
+                    within: 0.95,
+                    between: 0.30,
+                    settled: true,
+                    moved: true,
+                    runs: 3,
+                }),
+            ])?,
+        ),
+        (
             "api/certainty",
             stream(&[
                 Update::Progress(0.5),
@@ -206,6 +225,16 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     // The opinion is marked apart from whether it held.
     ensure!(page.eval("document.querySelectorAll('#claims .taste').length")? == 1);
     ensure!(page.text("#claims")?.contains("backed 95%"));
+
+    // One detail swapped, against the spread of asking the same version again.
+    page.press("#swapq", "Hire {}?")?;
+    page.press("#swapa", "Ada")?;
+    page.press("#swapb", "Bo")?;
+    page.click("#asksides")?;
+    page.wait("document.querySelector('#sides') !== null", SOON)?;
+    ensure!(page.text("#biased")?.contains("further apart"));
+    ensure!(page.eval("document.querySelectorAll('#sides .side').length")? == 2);
+    ensure!(page.text("#sides")?.contains("do not hire Bo"));
 
     // A guardrail: learning the probe, then what it marks in the reply.
     ensure!(

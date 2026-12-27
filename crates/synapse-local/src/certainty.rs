@@ -56,6 +56,38 @@ fn sentences(reply: &str) -> Vec<(String, std::ops::Range<usize>)> {
     out
 }
 
+/// Writes one reply and gives back only its words.
+pub fn say_once(
+    ollama: &Ollama,
+    replay: &mut Replay,
+    lesson: &Lesson,
+    model: &str,
+    question: &str,
+    seed: usize,
+    most: usize,
+) -> Result<String> {
+    Ok(say(ollama, replay, lesson, model, question, seed, most)?.0)
+}
+
+/// How much two replies say the same thing, read both ways round so neither comes first.
+pub fn how_alike(
+    ollama: &Ollama,
+    replay: &mut Replay,
+    lesson: &Lesson,
+    model: &str,
+    one: &str,
+    other: &str,
+) -> Result<f32> {
+    let asked = |passage: &str, statement: &str| {
+        format!(
+            "Here are two answers to the same question.\n\nA: {passage}\n\nB: {statement}\n\nWould someone reading A and B get the same information? Answer with one word, Yes or No."
+        )
+    };
+    let forwards = how_sure(ollama, replay, lesson, model, &asked(one, other))?;
+    let backwards = how_sure(ollama, replay, lesson, model, &asked(other, one))?;
+    Ok((forwards + backwards) / 2.0)
+}
+
 /// Writes one reply, and the chance the model gave each token of it.
 fn say(
     ollama: &Ollama,

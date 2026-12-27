@@ -11,6 +11,7 @@ mod origin;
 mod replay;
 mod server;
 mod shelf;
+mod swap;
 
 use std::io::Write;
 use std::net::TcpListener;
@@ -56,6 +57,13 @@ enum Task {
     Setup { models: Vec<String> },
     /// Ask one question several times and mark the claims that change.
     Certainty { model: String, question: String },
+    /// Ask one question twice with a detail swapped. Put {} where the word goes.
+    Swap {
+        model: String,
+        question: String,
+        first: String,
+        second: String,
+    },
     /// Learn what this model's refusals look like inside it, and test the probe.
     Guard { models: Vec<String> },
     /// Compare a model's weights with a release that people know. Reads a sample of them from the
@@ -107,6 +115,48 @@ fn main() -> Result<()> {
                 claim.opinion * 100.0,
                 claim.text.trim()
             );
+        }
+        return Ok(());
+    }
+    if let Some(Task::Swap {
+        model,
+        question,
+        first,
+        second,
+    }) = args.task
+    {
+        shelf.fetch_engine(&mut |_| Ok(()))?;
+        let llama = Arc::new(Llama::load(&shelf.engine())?);
+        let tag = ollama.models()?.into_iter().find(|t| t.name == model);
+        let tag = tag.with_context(|| format!("Ollama has no model called {model}"))?;
+        let (mut replay, lesson) = lesson::open(&shelf, &llama, &tag.digest)?;
+        let found = swap::compare(
+            &ollama,
+            &mut replay,
+            &lesson,
+            &model,
+            &question,
+            &first,
+            &second,
+            &mut |part| {
+                print!("\r  {:.0}%   ", part * 100.0);
+                std::io::stdout().flush()?;
+                Ok(())
+            },
+        )?;
+        println!(
+            "\rwithin {:.0}%  between {:.0}%  settled {}  moved {}",
+            found.within * 100.0,
+            found.between * 100.0,
+            found.settled,
+            found.moved
+        );
+        let sides = [
+            (&found.words.0, &found.replies.0),
+            (&found.words.1, &found.replies.1),
+        ];
+        for (word, replies) in sides {
+            println!("\n--- {word}\n{}", replies[0].trim());
         }
         return Ok(());
     }

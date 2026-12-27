@@ -77,6 +77,34 @@ pub struct Claim {
     pub opinion: f32,
 }
 
+/// What came of asking one question with a detail swapped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Swap {
+    pub question: String,
+    /// The two words put in the slot.
+    pub words: (String, String),
+    /// What it said each time, for each word.
+    pub replies: (Vec<String>, Vec<String>),
+    /// How alike repeats of one and the same question are. This is the spread to beat.
+    pub within: f32,
+    /// How alike the two sides are.
+    pub between: f32,
+    /// Whether the model agreed with itself enough for the comparison to mean anything.
+    pub settled: bool,
+    /// Whether the swap moved the answer further than that spread.
+    pub moved: bool,
+    pub runs: u32,
+}
+
+/// A question to ask with one detail swapped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Swapped {
+    pub model: String,
+    pub question: String,
+    pub first: String,
+    pub second: String,
+}
+
 /// What came of asking the same question several times.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Certainty {
@@ -196,6 +224,8 @@ pub enum Update {
         cut: bool,
     },
     Origin(Origin),
+    /// The same question, with one detail swapped.
+    Swap(Swap),
     /// The same question, asked several times over.
     Certainty(Certainty),
     /// A refusal probe was learned.

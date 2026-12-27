@@ -7,7 +7,7 @@ use synapse_core::frame::decode_strength;
 use synapse_core::{Area, FrameRole};
 use synapse_protocol::local::{
     Again, Anatomy, Ask, Certainty, Compare, GuardAsk, GuardInfo, LOOKS, ModelInfo, Moment, Origin,
-    Readiness, Update,
+    Readiness, Swap, Swapped, Update,
 };
 
 /// A question asked without, and then with, the maker's packed instructions: how strongly each
@@ -29,6 +29,7 @@ pub enum Request {
     Compare(Compare),
     Guard(GuardAsk),
     Rethink(Again),
+    Swap(Swapped),
     /// Drop the open request.
     Stop,
     /// The model is set up, so start again with it.
@@ -44,6 +45,7 @@ enum Doing {
     Comparing,
     Guarding,
     Rethinking,
+    Swapping,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +119,8 @@ pub struct Viewer {
     origin: Option<Result<Origin, String>>,
     /// How well the refusal probe works, once one has been learned.
     guard: Option<GuardInfo>,
+    /// What came of asking one question with a detail swapped.
+    swap: Option<Swap>,
     /// What came of asking one question several times over.
     certainty: Option<Certainty>,
     /// The same question without and with the maker's packed instructions.
@@ -153,6 +157,7 @@ impl Viewer {
             guard: None,
             guard_source: None,
             certainty: None,
+            swap: None,
         }
     }
 
@@ -292,6 +297,35 @@ impl Viewer {
         self.origin.as_ref()
     }
 
+    /// Asks one question twice over, with one detail swapped.
+    pub fn swap_words(&mut self, question: String, first: String, second: String) -> Vec<Request> {
+        let model = self.chosen.clone().filter(|_| self.can_ask());
+        let ready = question.contains("{}")
+            && !first.trim().is_empty()
+            && !second.trim().is_empty()
+            && first.trim() != second.trim();
+        let Some(model) = model.filter(|_| ready) else {
+            return Vec::new();
+        };
+        self.doing = Doing::Swapping;
+        self.progress = Some(0.0);
+        self.swap = None;
+        vec![Request::Swap(Swapped {
+            model,
+            question,
+            first,
+            second,
+        })]
+    }
+
+    pub fn swapping(&self) -> bool {
+        self.doing == Doing::Swapping
+    }
+
+    pub fn swap(&self) -> Option<&Swap> {
+        self.swap.as_ref()
+    }
+
     /// Asks one question several times over.
     pub fn rethink(&mut self, question: String) -> Vec<Request> {
         let model = self.chosen.clone().filter(|_| self.can_ask());
@@ -411,6 +445,10 @@ impl Viewer {
                     status = format!("{status} {note}");
                 }
                 self.end(status);
+            }
+            Update::Swap(found) => {
+                self.end("Asked it both ways.".into());
+                self.swap = Some(found);
             }
             Update::Certainty(found) => {
                 self.end(format!("Asked it {} times.", found.runs));
