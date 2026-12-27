@@ -4,3 +4,6 @@
 /models
 *.gguf
 *.whl
+
+# Evidence records are data, not source.
+evidence/

@@ -9,6 +9,7 @@ mod lesson;
 mod llama;
 mod ollama;
 mod origin;
+mod record;
 mod replay;
 mod server;
 mod shelf;
@@ -77,7 +78,15 @@ enum Task {
         model: String,
         /// The model to compare with. Without it, what Ollama's library lists under the same name.
         against: Option<String>,
+        /// Add the finding to a sealed record at this path.
+        #[arg(long)]
+        record: Option<PathBuf>,
+        /// What the people who published it say it is. Kept as their word, not as a finding.
+        #[arg(long)]
+        claimed: Option<String>,
     },
+    /// Walk the seals of a record and say whether they hold.
+    Sealed { record: PathBuf },
     /// Chat without the page, and compare Ollama's probabilities with the replay's.
     Check { models: Vec<String> },
 }
@@ -274,12 +283,58 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if let Some(Task::Origin { model, against }) = args.task {
+    if let Some(Task::Sealed { record }) = args.task {
+        let (held, broken) = record::check(&record)?;
+        match broken {
+            None => println!("{held} records, every seal holds."),
+            Some(at) => println!("{held} records hold. Record {at} does not match its seal."),
+        }
+        return Ok(());
+    }
+    if let Some(Task::Origin {
+        model,
+        against,
+        record,
+        claimed,
+    }) = args.task
+    {
         shelf.fetch_engine(&mut |_| Ok(()))?;
         let llama = Llama::load(&shelf.engine())?;
-        let own = ollama.card(&model).ok().map(|card| card.file);
-        let origin = shelf.origin(&llama, &model, own, against.as_deref(), &mut |_| Ok(()))?;
+        let card = ollama.card(&model).ok();
+        let own = card.as_ref().map(|card| card.file.clone());
+        let origin = shelf.origin(&llama, &model, own.clone(), against.as_deref(), &mut |_| {
+            Ok(())
+        })?;
         println!("{model}: {origin:?}");
+        if let Some(path) = record {
+            let other = against.as_deref().unwrap_or(&model);
+            let kept = record::append(
+                &path,
+                record::Record {
+                    at: record::now()?,
+                    tool: env!("CARGO_PKG_VERSION").into(),
+                    engine: llama::RELEASE.into(),
+                    // What binds the finding to real weights. The copy on this computer when
+                    // there is one, otherwise the checksum the library publishes.
+                    suspect: record::Side {
+                        name: model.clone(),
+                        weights: own
+                            .map_or_else(|| shelf::latest_weights(&model), Ok)
+                            .context("the suspect's weights have no checksum to record")?,
+                    },
+                    against: record::Side {
+                        name: other.into(),
+                        weights: (ollama.card(other).map(|card| card.file))
+                            .or_else(|_| shelf::latest_weights(other))
+                            .context("the reference's weights have no checksum to record")?,
+                    },
+                    claimed,
+                    origin,
+                    seal: String::new(),
+                },
+            )?;
+            println!("  recorded, sealed {}", &kept.seal[..16]);
+        }
         return Ok(());
     }
     if let Some(Task::Setup { models }) = args.task {
