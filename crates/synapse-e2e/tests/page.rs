@@ -189,6 +189,10 @@ page_test! {
         page.wait(&format!("document.querySelector('#before')?.textContent.includes('Numbers silenced') && {IDLE}"), LONG)?;
         ensure!(page.turns()? == plain, "undoing the change restores the reply");
 
+        // Playback can still be behind the reply. These panels change with each token, so hold one.
+        page.click("#back")?;
+        page.wait("document.querySelector('#play').textContent === 'Play'", SOON)?;
+
         // A neuron's words come from the model.
         page.click("#strong button")?;
         page.wait("document.querySelector('#cell').textContent.includes('nudges the next word toward')", SOON)?;
