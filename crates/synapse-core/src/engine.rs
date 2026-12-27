@@ -87,6 +87,7 @@ impl Session {
     }
 
     /// Reads one token. Ask for logits only when they are needed: they cost a fifth of the work.
+    #[cfg_attr(target_arch = "wasm32", target_feature(enable = "simd128"))]
     pub fn forward(
         &mut self,
         model: &Model,
@@ -124,6 +125,7 @@ impl Session {
     }
 
     /// Attention: each head gathers from the positions so far. Adds the result to `x`.
+    #[cfg_attr(target_arch = "wasm32", target_feature(enable = "simd128"))]
     fn attend(&mut self, model: &Model, layer: usize, x: &mut Residual) {
         let tensors = &model.layers[layer];
         let Work {
@@ -188,6 +190,7 @@ impl Session {
     }
 
     /// The MLP: 1,536 neurons read `x`, fire, and add their results to it.
+    #[cfg_attr(target_arch = "wasm32", target_feature(enable = "simd128"))]
     fn activate(&mut self, model: &Model, layer: usize, x: &mut Residual) {
         let tensors = &model.layers[layer];
         let Work {
@@ -272,8 +275,25 @@ pub(crate) fn output_logits(
     multiply_q8_0(out, model.data(&model.token_embd), rounded, &model.half);
 }
 
-fn dot(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
+/// Keeps four running sums, the width of a WebAssembly register, because the compiler may not
+/// reorder a single one to use SIMD.
+/// Every vector here has a multiple of four values.
+#[inline]
+pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
+    const LANES: usize = 4;
+    debug_assert!(a.len() == b.len() && a.len().is_multiple_of(LANES));
+    let mut sums = [0f32; LANES];
+    for (a, b) in a
+        .as_chunks::<LANES>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<LANES>().0)
+    {
+        for i in 0..LANES {
+            sums[i] += a[i] * b[i];
+        }
+    }
+    sums.iter().sum()
 }
 
 fn add(x: &mut Residual, more: &Residual) {
@@ -337,6 +357,8 @@ impl Rotation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     #[test]
     fn softmax_adds_up_to_one() {

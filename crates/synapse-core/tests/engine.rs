@@ -3,23 +3,19 @@
 
 mod common;
 
-use common::{MODEL, fixture, numbers};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::{console_log as println, wasm_bindgen_test as test};
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use common::{MODEL, area_map, each, fixture, numbers};
 use serde_json::Value;
 use synapse_core::chat::Prompt;
 use synapse_core::dims::{ALL_NEURONS, HEADS, LAYERS, NEURONS};
 use synapse_core::predict::{REPLY_LIMIT, choose, top};
 use synapse_core::{
-    Area, AreaMap, EngineError, NeuronGains, NeuronId, Session, Sign, TokenId, lens, pushes,
+    Area, EngineError, NeuronGains, NeuronId, Session, Sign, TokenId, lens, pushes,
 };
-
-/// Runs each case on its own thread, since each is slow.
-fn each<T: Sync>(cases: &[T], test: impl Fn(&T) + Sync) {
-    std::thread::scope(|scope| {
-        for case in cases {
-            scope.spawn(|| test(case));
-        }
-    });
-}
 
 fn read(session: &mut Session, ids: &[TokenId]) {
     for (i, &id) in ids.iter().enumerate() {
@@ -174,10 +170,6 @@ fn forward_matches_both_fixtures() {
             }
         }
     });
-}
-
-fn area_map() -> AreaMap {
-    AreaMap::from_json(include_str!("../../../assets/area-map.json")).unwrap()
 }
 
 #[test]

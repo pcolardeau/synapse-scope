@@ -41,6 +41,21 @@ impl Prompt {
         Ok(prompt)
     }
 
+    /// Leaves out the end of the message, so that everything fits in `room` tokens.
+    /// Returns whether that was needed.
+    pub fn shorten(&mut self, room: usize) -> bool {
+        let extra = self.ids.len().saturating_sub(room);
+        let end = self.roles.iter().rposition(|&r| r == TokenRole::User);
+        let Some(end) = end.filter(|_| extra > 0) else {
+            return false;
+        };
+        let words = self.roles.iter().filter(|&&r| r == TokenRole::User).count();
+        let cut = end + 1 - extra.min(words)..end + 1;
+        self.ids.drain(cut.clone());
+        self.roles.drain(cut);
+        true
+    }
+
     fn add(&mut self, ids: &[TokenId], role: TokenRole) {
         self.ids.extend(ids);
         self.roles.resize(self.ids.len(), role);

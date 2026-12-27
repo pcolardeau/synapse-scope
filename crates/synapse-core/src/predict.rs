@@ -1,5 +1,7 @@
 //! What the model would say: the likeliest tokens, the next word, and what one neuron pushes.
 
+use serde::{Deserialize, Serialize};
+
 use crate::dims::{LAYERS, NEURONS, VOCABULARY, WIDTH};
 use crate::engine::{Residual, output_logits};
 use crate::kernel::{Rounded, multiply_q8_0, value_q4_1};
@@ -68,13 +70,37 @@ pub fn choose(logits: &[f32], reply: &[TokenId]) -> Option<TokenId> {
 }
 
 /// One MLP neuron. Layers and neurons count from 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "UncheckedNeuron")]
 pub struct NeuronId {
     layer: usize,
     neuron: usize,
 }
 
+#[derive(Deserialize)]
+struct UncheckedNeuron {
+    layer: usize,
+    neuron: usize,
+}
+
+impl TryFrom<UncheckedNeuron> for NeuronId {
+    type Error = &'static str;
+
+    fn try_from(id: UncheckedNeuron) -> Result<Self, Self::Error> {
+        Self::new(id.layer, id.neuron).ok_or("there is no such neuron")
+    }
+}
+
 impl NeuronId {
+    /// From its place in a list of every neuron, layer by layer.
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::new(index / NEURONS, index % NEURONS)
+    }
+
+    pub fn index(self) -> usize {
+        self.layer * NEURONS + self.neuron
+    }
+
     pub fn new(layer: usize, neuron: usize) -> Option<Self> {
         (layer < LAYERS && neuron < NEURONS).then_some(Self { layer, neuron })
     }
@@ -126,6 +152,8 @@ pub fn pushes(model: &Model, id: NeuronId, sign: Sign, k: usize) -> Vec<TokenPro
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     fn ids(list: &[TokenProb]) -> Vec<TokenId> {
         list.iter().map(|t| t.id).collect()

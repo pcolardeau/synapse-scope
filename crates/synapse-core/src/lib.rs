@@ -4,7 +4,9 @@
 
 pub mod areas;
 pub mod chat;
+pub mod conversation;
 pub mod engine;
+pub mod frame;
 pub mod gguf;
 mod kernel;
 pub mod model;
@@ -12,7 +14,9 @@ pub mod predict;
 pub mod tokenizer;
 
 pub use areas::{Area, AreaMap, NeuronGains};
+pub use conversation::{AskMode, Conversation, DoneReason, Opening, Step};
 pub use engine::{EngineError, Residual, Session};
+pub use frame::{Frame, FrameRole};
 pub use model::{Model, ModelError};
 pub use predict::{NeuronId, Sign, TokenProb, lens, pushes};
 pub use tokenizer::{TokenId, Tokenizer, Utf8Stream};
@@ -39,6 +43,8 @@ pub mod dims {
 #[cfg(test)]
 mod tests {
     use super::dims::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     #[test]
     fn dimensions_agree() {

@@ -2,6 +2,11 @@
 
 mod common;
 
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::{console_log as println, wasm_bindgen_test as test};
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
 use common::{FILE, MODEL, fixture, numbers};
 use synapse_core::chat::{Prompt, TokenRole};
 use synapse_core::{Model, ModelError, Utf8Stream};

@@ -2,6 +2,14 @@
 //!
 //! The input vector is rounded to `i8` in blocks of 32 first, so the inner loop is whole numbers.
 
+#[cfg(target_arch = "wasm32")]
+mod simd;
+
+#[cfg(target_arch = "wasm32")]
+use simd::{dot_4_bit, dot_8_bit};
+#[cfg(not(target_arch = "wasm32"))]
+use {scalar_dot_4_bit as dot_4_bit, scalar_dot_8_bit as dot_8_bit};
+
 /// Values in every compressed block.
 pub(crate) const BLOCK: usize = 32;
 /// `f16` scale, `f16` minimum, 32 values of 4 bits. The low halves hold values 0 to 15.
@@ -66,7 +74,10 @@ impl Rounded {
     }
 }
 
-fn dot_4_bit(packed: &[u8; 16], x: &[i8; BLOCK]) -> i32 {
+/// Native code uses the scalar versions, which the compiler vectorizes. The SIMD versions must
+/// return exactly the same numbers.
+#[cfg(any(test, not(target_arch = "wasm32")))]
+fn scalar_dot_4_bit(packed: &[u8; 16], x: &[i8; BLOCK]) -> i32 {
     let (low, high) = x.split_at(16);
     let mut sum = 0;
     for i in 0..16 {
@@ -76,15 +87,17 @@ fn dot_4_bit(packed: &[u8; 16], x: &[i8; BLOCK]) -> i32 {
     sum
 }
 
-fn dot_8_bit(weights: &[u8; BLOCK], x: &[i8; BLOCK]) -> i32 {
+#[cfg(any(test, not(target_arch = "wasm32")))]
+fn scalar_dot_8_bit(weights: &[i8; BLOCK], x: &[i8; BLOCK]) -> i32 {
     weights
         .iter()
         .zip(x)
-        .map(|(&w, &x)| i32::from(w.cast_signed()) * i32::from(x))
+        .map(|(&w, &x)| i32::from(w) * i32::from(x))
         .sum()
 }
 
 /// `out = matrix * x`, for a matrix of Q4_1 rows.
+#[cfg_attr(target_arch = "wasm32", target_feature(enable = "simd128"))]
 pub(crate) fn multiply_q4_1(out: &mut [f32], matrix: &[u8], x: &Rounded, half: &HalfTable) {
     let (blocks, _) = matrix.as_chunks::<Q4_1_BYTES>();
     debug_assert_eq!(blocks.len(), out.len() * x.values.len());
@@ -101,6 +114,7 @@ pub(crate) fn multiply_q4_1(out: &mut [f32], matrix: &[u8], x: &Rounded, half: &
 }
 
 /// `out = matrix * x`, for a matrix of Q8_0 rows.
+#[cfg_attr(target_arch = "wasm32", target_feature(enable = "simd128"))]
 pub(crate) fn multiply_q8_0(out: &mut [f32], matrix: &[u8], x: &Rounded, half: &HalfTable) {
     let (blocks, _) = matrix.as_chunks::<Q8_0_BYTES>();
     debug_assert_eq!(blocks.len(), out.len() * x.values.len());
@@ -108,7 +122,9 @@ pub(crate) fn multiply_q8_0(out: &mut [f32], matrix: &[u8], x: &Rounded, half: &
         *y = 0.0;
         for ((block, values), scale) in row.iter().zip(&x.values).zip(&x.scales) {
             let [d0, d1, weights @ ..] = block;
-            *y += scale * half.read([*d0, *d1]) * dot_8_bit(weights, values) as f32;
+            *y += scale
+                * half.read([*d0, *d1])
+                * dot_8_bit(&weights.map(u8::cast_signed), values) as f32;
         }
     }
 }
@@ -138,6 +154,8 @@ pub(crate) fn value_q4_1(row: &[u8], column: usize, half: &HalfTable) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     /// A repeatable stream of numbers.
     fn random(seed: u32) -> impl FnMut() -> u32 {
@@ -147,6 +165,26 @@ mod tests {
             state ^= state >> 17;
             state ^= state << 5;
             state
+        }
+    }
+
+    /// In a browser this compares SIMD with scalar. Natively both sides are the same code.
+    #[test]
+    fn whole_number_products_are_identical() {
+        let mut next = random(11);
+        for case in 0..20_000 {
+            // The first cases are the extremes, where an overflow would show.
+            let mut byte = || match case {
+                0 => 0x80,
+                1 => 0x7F,
+                2 => 0xFF,
+                _ => next() as u8,
+            };
+            let packed = std::array::from_fn(|_| byte());
+            let weights = std::array::from_fn(|_| byte().cast_signed());
+            let x = std::array::from_fn(|_| byte().cast_signed());
+            assert_eq!(dot_4_bit(&packed, &x), scalar_dot_4_bit(&packed, &x));
+            assert_eq!(dot_8_bit(&weights, &x), scalar_dot_8_bit(&weights, &x));
         }
     }
 

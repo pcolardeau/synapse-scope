@@ -200,6 +200,8 @@ impl Utf8Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     fn split(text: &str) -> Vec<&str> {
         let pattern = Regex::new(PIECES).unwrap();

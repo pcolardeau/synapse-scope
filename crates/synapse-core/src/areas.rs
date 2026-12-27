@@ -1,11 +1,11 @@
 //! The map from neurons to topics, and switching topics off.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::dims::{ALL_HEADS, ALL_NEURONS, HEADS, LAYERS, NEURONS};
 
 /// The topic a neuron responded to most. Numbered as in the map file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Area {
     Code,
     Numbers,
@@ -49,7 +49,7 @@ pub enum AreaMapError {
     Shape,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AreaMap {
     /// For each neuron, layer by layer.
     pub area: Vec<Area>,
@@ -134,6 +134,8 @@ impl NeuronGains {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     const MAP: &str = include_str!("../../../assets/area-map.json");
 

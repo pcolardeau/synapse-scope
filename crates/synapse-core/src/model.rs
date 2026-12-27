@@ -8,6 +8,14 @@ use crate::gguf::{GgufError, Header, TensorKind};
 use crate::kernel::HalfTable;
 use crate::tokenizer::{TokenId, Tokenizer, TokenizerError};
 
+/// The size of the one supported file, `SmolLM2-135M-Instruct.Q4_1.gguf`.
+pub const FILE_SIZE: usize = 98_362_432;
+/// Its SHA-256. Another conversion of the same model gives different results.
+pub const FILE_SHA256: [u8; 32] = [
+    0xb1, 0x79, 0xc9, 0x52, 0x3d, 0x0e, 0x6a, 0x0f, 0x98, 0xa3, 0x30, 0xc7, 0x56, 0x2b, 0x68, 0x27,
+    0x50, 0xa6, 0xf8, 0xc8, 0xc1, 0x5e, 0x5b, 0xc7, 0x0e, 0xa3, 0x73, 0x72, 0x81, 0x10, 0xdb, 0x53,
+];
+
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ModelError {
     #[error(transparent)]

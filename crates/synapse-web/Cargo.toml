@@ -7,7 +7,3 @@ publish.workspace = true
 
 [dependencies]
 leptos.workspace = true
-serde_json.workspace = true
-synapse-protocol.workspace = true
-wasm-bindgen.workspace = true
-web-sys = { workspace = true, features = ["ErrorEvent", "Event", "MessageEvent", "Worker", "WorkerOptions", "WorkerType"] }
