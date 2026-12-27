@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use crate::attribution::average_embedding;
 use crate::dims::{HEAD_SIZE, HEADS, KV_HEADS, LAYERS, NEURONS, ROPE_BASE, VOCABULARY, WIDTH};
 use crate::engine::Residual;
 use crate::gguf::{GgufError, Header, TensorKind};
@@ -53,6 +54,7 @@ pub struct Model {
     bytes: Vec<u8>,
     pub(crate) token_embd: Range<usize>,
     pub(crate) output_norm: Residual,
+    pub(crate) average_embedding: Residual,
     pub(crate) layers: Vec<LayerTensors>,
     pub(crate) half: HalfTable,
     tokenizer: Tokenizer,
@@ -118,12 +120,14 @@ impl Model {
             header.strings("tokenizer.ggml.tokens")?,
             header.strings("tokenizer.ggml.merges")?,
         )?;
+        let half = HalfTable::new();
         Ok(Self {
+            average_embedding: average_embedding(&bytes[token_embd.clone()], &half),
             bytes,
             token_embd,
             output_norm,
             layers,
-            half: HalfTable::new(),
+            half,
             tokenizer,
         })
     }

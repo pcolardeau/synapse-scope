@@ -185,6 +185,7 @@ packable!(Event);
 mod tests {
     use super::*;
     use synapse_core::FrameRole;
+    use synapse_core::attribution::{Drivers, Shares};
     use synapse_core::frame::LensRow;
 
     fn neuron() -> NeuronId {
@@ -220,6 +221,15 @@ mod tests {
 
     #[test]
     fn every_event_round_trips() {
+        let shares = Shares {
+            total: 1.5,
+            embedding: -0.1,
+            attention: vec![0.25],
+            mlp: vec![1e-9],
+            areas: [0.5; 7],
+            neurons: vec![(neuron(), -3.25)],
+            colored: (vec![0, 46_079], vec![127, -127]),
+        };
         let frame = Frame {
             token: 7,
             text: "a".into(),
@@ -233,6 +243,13 @@ mod tests {
                 text: " b".into(),
                 probability: 0.123_456_79,
             }],
+            drivers: Some(Drivers {
+                target: 2,
+                target_text: "c".into(),
+                runner_up_text: "d".into(),
+                over_average: shares.clone(),
+                over_runner_up: shares,
+            }),
         };
         let reasons = [
             DoneReason::EndOfReply,

@@ -8,7 +8,7 @@ use crate::dims::CONTEXT;
 use crate::engine::{EngineError, Session};
 use crate::frame::{Frame, FrameRole};
 use crate::model::Model;
-use crate::predict::{REPLY_LIMIT, choose};
+use crate::predict::{REPLY_LIMIT, best_after_repeats, ends_reply};
 use crate::tokenizer::{IM_END, TokenId, TokenizerError, Utf8Stream};
 
 /// Room kept free after a message: the longest reply, and closing it.
@@ -48,7 +48,7 @@ pub struct Opening {
 pub enum Step {
     /// A formatting token was read.
     Hidden,
-    Frame(Frame),
+    Frame(Box<Frame>),
     Done(DoneReason),
 }
 
@@ -74,7 +74,7 @@ struct Turn {
     /// How much of the prompt has been read.
     read: usize,
     said: Vec<TokenId>,
-    /// What to say next, once the prompt has been read. `None` ends the reply.
+    /// The model's choice for the next token, once the prompt has been read.
     next: Option<TokenId>,
     letters: Utf8Stream,
 }
@@ -146,18 +146,18 @@ impl Conversation {
                 return Ok(Some(Step::Hidden));
             }
             let (role, text) = if last {
-                turn.next = choose(session.logits(), &[]);
+                turn.next = best_after_repeats(session.logits(), &[]);
                 turn.letters.reset();
                 (FrameRole::ReplyStart, String::new())
             } else {
                 let bytes = model.tokenizer().bytes(token).unwrap_or_default();
                 (FrameRole::User, turn.letters.push(bytes))
             };
-            let frame = Frame::capture(model, session, map, token, text, role);
-            return Ok(Some(Step::Frame(frame)));
+            let frame = Frame::capture(model, session, map, token, text, role, turn.next);
+            return Ok(Some(Step::Frame(Box::new(frame))));
         }
 
-        let token = match turn.next {
+        let token = match turn.next.filter(|&id| !ends_reply(id)) {
             None => return self.close(model, DoneReason::EndOfReply),
             _ if turn.said.len() >= REPLY_LIMIT => {
                 return self.close(model, DoneReason::TokenLimit);
@@ -169,11 +169,19 @@ impl Conversation {
         };
         session.forward(model, token, true)?;
         turn.said.push(token);
-        turn.next = choose(session.logits(), &turn.said);
+        turn.next = best_after_repeats(session.logits(), &turn.said);
         let bytes = model.tokenizer().bytes(token).unwrap_or_default();
         let text = turn.letters.push(bytes);
-        let frame = Frame::capture(model, session, map, token, text, FrameRole::Reply);
-        Ok(Some(Step::Frame(frame)))
+        let frame = Frame::capture(
+            model,
+            session,
+            map,
+            token,
+            text,
+            FrameRole::Reply,
+            turn.next,
+        );
+        Ok(Some(Step::Frame(Box::new(frame))))
     }
 
     /// Ends the turn early. A message that was only partly read is forgotten. A reply is kept.

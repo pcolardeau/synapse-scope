@@ -2,11 +2,17 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
+    <!-- `cargo xtask finish-page` fills in the hashes of the scripts that Trunk writes into this page. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' SCRIPT-HASHES; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>Synapse Scope</title>
+    <title>Synapse Scope: inside a language model</title>
+    <meta name="description" content="Chat with a small language model that runs inside this page, and watch its 46,080 neurons and 270 attention heads fire on every token.">
+    <link data-trunk rel="icon" href="icon.svg">
     <link data-trunk rel="css" href="styles.css">
-    <link data-trunk rel="rust" href="Cargo.toml" data-bin="synapse-web" data-wasm-opt="3">
+    <link data-trunk rel="copy-dir" href="fonts">
+    <link data-trunk rel="copy-file" href="../../assets/demo.json">
+    <link data-trunk rel="rust" href="Cargo.toml" data-bin="synapse-web" data-integrity="none" data-wasm-opt="3">
     <link data-trunk rel="rust" href="../synapse-worker/Cargo.toml" data-bin="synapse-worker" data-type="worker" data-bindgen-target="web" data-loader-shim data-wasm-opt="3" data-wasm-opt-params="--enable-simd">
   </head>
-  <body></body>
+  <body><noscript>This page runs a language model in your browser, so it needs JavaScript and WebAssembly.</noscript></body>
 </html>

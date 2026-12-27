@@ -39,6 +39,8 @@ pub struct Session {
     attended: usize,
     head_norms: Vec<f32>,
     residuals: Vec<Residual>,
+    /// What each layer's attention added.
+    attention_outputs: Vec<Residual>,
     logits: Vec<f32>,
 
     work: Work,
@@ -74,6 +76,7 @@ impl Session {
             attended: 0,
             head_norms: vec![0.0; ALL_HEADS],
             residuals: vec![[0.0; WIDTH]; LAYERS + 1],
+            attention_outputs: vec![[0.0; WIDTH]; LAYERS],
             logits: Vec::with_capacity(VOCABULARY),
             work: Work {
                 rounded: Rounded::default(),
@@ -186,6 +189,7 @@ impl Session {
 
         rounded.set(mixed);
         multiply_q4_1(output, model.data(&tensors.attn_output), rounded, half);
+        self.attention_outputs[layer] = *output;
         add(x, output);
     }
 
@@ -254,6 +258,11 @@ impl Session {
     /// The running total after `depth` layers. Depth 0 is the token's embedding.
     pub fn residual(&self, depth: usize) -> Option<&Residual> {
         self.residuals.get(depth)
+    }
+
+    /// What one layer's attention added to the running total.
+    pub fn attention_output(&self, layer: usize) -> Option<&Residual> {
+        self.attention_outputs.get(layer)
     }
 
     /// A score for each possible next token. Empty if the latest token was read without them.

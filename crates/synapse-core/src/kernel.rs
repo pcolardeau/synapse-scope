@@ -129,6 +129,38 @@ pub(crate) fn multiply_q8_0(out: &mut [f32], matrix: &[u8], x: &Rounded, half: &
     }
 }
 
+/// For each `u`, `out = transposed matrix * u`, for a matrix of Q4_1 rows. Exact weights are used
+/// here, with no rounding of `u`.
+#[cfg_attr(target_arch = "wasm32", target_feature(enable = "simd128"))]
+pub(crate) fn multiply_back_q4_1<const N: usize, const ROWS: usize, const COLUMNS: usize>(
+    out: &mut [[f32; COLUMNS]; N],
+    matrix: &[u8],
+    u: &[[f32; ROWS]; N],
+    half: &HalfTable,
+) {
+    let (blocks, _) = matrix.as_chunks::<Q4_1_BYTES>();
+    debug_assert_eq!(blocks.len(), ROWS * COLUMNS / BLOCK);
+    *out = [[0.0; COLUMNS]; N];
+    for (row, blocks) in blocks.chunks_exact(COLUMNS / BLOCK).enumerate() {
+        for (column, block) in blocks.iter().enumerate() {
+            let [d0, d1, m0, m1, packed @ ..] = block;
+            let (step, minimum) = (half.read([*d0, *d1]), half.read([*m0, *m1]));
+            let mut weights = [0f32; BLOCK];
+            let (low, high) = weights.split_at_mut(16);
+            for i in 0..16 {
+                low[i] = f32::from(packed[i] & 15) * step + minimum;
+                high[i] = f32::from(packed[i] >> 4) * step + minimum;
+            }
+            for (out, u) in out.iter_mut().zip(u) {
+                let out = &mut out.as_chunks_mut::<BLOCK>().0[column];
+                for (y, w) in out.iter_mut().zip(&weights) {
+                    *y += u[row] * w;
+                }
+            }
+        }
+    }
+}
+
 /// Unpacks one Q8_0 row.
 pub(crate) fn unpack_q8_0(out: &mut [f32], row: &[u8], half: &HalfTable) {
     let (blocks, _) = row.as_chunks::<Q8_0_BYTES>();
@@ -227,6 +259,30 @@ mod tests {
         let values: Vec<f32> = (0..32).map(|i| value_q4_1(&block, i, &half)).collect();
         let expected: Vec<f32> = (0..16u8).map(f32::from).chain([1.0; 16]).collect();
         assert_eq!(values, expected);
+    }
+
+    #[test]
+    fn multiplying_back_agrees_with_unpacked_weights() {
+        const ROWS: usize = 4;
+        const COLUMNS: usize = 64;
+        let half = HalfTable::new();
+        let mut next = random(5);
+        let mut matrix = Vec::new();
+        for _ in 0..ROWS * COLUMNS / BLOCK {
+            matrix.extend([0x00, 0x2E, 0x00, 0xB8]);
+            matrix.extend((0..16).map(|_| next() as u8));
+        }
+        let u = [[1.0, -2.0, 0.5, 0.0], [0.0, 0.0, 0.0, 3.0]];
+        let mut out = [[0f32; COLUMNS]; 2];
+        multiply_back_q4_1(&mut out, &matrix, &u, &half);
+        let rows: Vec<&[u8]> = matrix.chunks(matrix.len() / ROWS).collect();
+        for (out, u) in out.iter().zip(&u) {
+            for (column, y) in out.iter().enumerate() {
+                let terms = rows.iter().zip(u);
+                let direct: f32 = terms.map(|(r, u)| value_q4_1(r, column, &half) * u).sum();
+                assert!((y - direct).abs() < 1e-5, "{y} {direct}");
+            }
+        }
     }
 
     #[test]

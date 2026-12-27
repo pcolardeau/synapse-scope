@@ -6,6 +6,7 @@ use crate::dims::{LAYERS, NEURONS, VOCABULARY, WIDTH};
 use crate::engine::{Residual, output_logits};
 use crate::kernel::{Rounded, multiply_q8_0, value_q4_1};
 use crate::model::Model;
+use crate::random::Random;
 use crate::tokenizer::{IM_END, TokenId, UNKNOWN};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,18 +56,55 @@ const CANDIDATES: usize = 40;
 /// Tokens used recently are marked down by a quarter to avoid loops, so this is not always the
 /// likeliest one.
 pub fn choose(logits: &[f32], reply: &[TokenId]) -> Option<TokenId> {
-    let recent = &reply[reply.len().saturating_sub(RECENT)..];
+    best_after_repeats(logits, reply).filter(|&id| !ends_reply(id))
+}
+
+/// Whether the model says nothing more after choosing this token.
+pub fn ends_reply(id: TokenId) -> bool {
+    id == IM_END || id == UNKNOWN
+}
+
+/// What [`choose`] picks, including a token that ends the reply.
+pub fn best_after_repeats(logits: &[f32], reply: &[TokenId]) -> Option<TokenId> {
     let mut best: Option<TokenProb> = None;
-    for mut candidate in top(logits, CANDIDATES) {
-        if recent.contains(&candidate.id) {
-            candidate.probability *= REPEAT_FACTOR;
-        }
+    for candidate in candidates(logits, reply) {
         if best.is_none_or(|b| candidate.probability > b.probability) {
             best = Some(candidate);
         }
     }
     best.map(|b| b.id)
-        .filter(|&id| id != IM_END && id != UNKNOWN)
+}
+
+/// A varied choice, for building the area map. The page never uses it. A higher temperature
+/// favors unlikely tokens more.
+pub fn sample(
+    logits: &[f32],
+    reply: &[TokenId],
+    temperature: f64,
+    random: &mut Random,
+) -> Option<TokenId> {
+    let candidates = candidates(logits, reply);
+    let weight = |c: &TokenProb| f64::from(c.probability).powf(1.0 / temperature);
+    let total: f64 = candidates.iter().map(weight).sum();
+    // As in the reference, the last 5% is left out.
+    let mut left = random.draw() * total * 0.95;
+    let chosen = candidates.iter().find(|c| {
+        left -= weight(c);
+        left <= 0.0
+    });
+    chosen.or(candidates.first()).map(|c| c.id)
+}
+
+/// The likeliest tokens, with recent ones marked down.
+fn candidates(logits: &[f32], reply: &[TokenId]) -> Vec<TokenProb> {
+    let recent = &reply[reply.len().saturating_sub(RECENT)..];
+    let mut candidates = top(logits, CANDIDATES);
+    for candidate in &mut candidates {
+        if recent.contains(&candidate.id) {
+            candidate.probability *= REPEAT_FACTOR;
+        }
+    }
+    candidates
 }
 
 /// One MLP neuron. Layers and neurons count from 0.
@@ -193,6 +231,25 @@ mod tests {
         logits[20] = 5.0;
         logits[25] = 5.0;
         assert_eq!(choose(&logits, &[]), Some(20));
+    }
+
+    #[test]
+    fn sampling_follows_the_probabilities_and_repeats_with_its_seed() {
+        let mut logits = [-20.0f32; 60];
+        logits[20] = 2f32.ln();
+        logits[21] = 0.0;
+        let draw = |seed, temperature| {
+            let mut random = Random::new(seed);
+            let draws = (0..2000).map(|_| sample(&logits, &[], temperature, &mut random));
+            draws.map(Option::unwrap).collect::<Vec<_>>()
+        };
+        let draws = draw(7, 1.0);
+        assert_eq!(draws, draw(7, 1.0));
+        let first = draws.iter().filter(|&&t| t == 20).count() as f64 / 2000.0;
+        assert!((first - 2.0 / 3.0 / 0.95).abs() < 0.04, "{first}");
+        let cold = draw(7, 0.2).iter().filter(|&&t| t == 20).count();
+        assert!(cold > 1950, "{cold}");
+        assert_eq!(sample(&[], &[], 0.7, &mut Random::new(1)), None);
     }
 
     #[test]

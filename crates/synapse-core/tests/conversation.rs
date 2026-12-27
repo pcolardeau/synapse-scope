@@ -38,7 +38,7 @@ impl Chat {
         while frames.len() < limit {
             match self.inner.step(&MODEL, &self.map).unwrap() {
                 Some(Step::Hidden) => {}
-                Some(Step::Frame(frame)) => frames.push(frame),
+                Some(Step::Frame(frame)) => frames.push(*frame),
                 Some(Step::Done(reason)) => return (frames, Some(reason)),
                 None => panic!("the turn ended without a reason"),
             }

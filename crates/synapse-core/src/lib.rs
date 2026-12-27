@@ -3,6 +3,7 @@
 //! This crate does no I/O and has no web dependencies.
 
 pub mod areas;
+pub mod attribution;
 pub mod chat;
 pub mod conversation;
 pub mod engine;
@@ -11,9 +12,12 @@ pub mod gguf;
 mod kernel;
 pub mod model;
 pub mod predict;
+pub mod random;
+pub mod recording;
 pub mod tokenizer;
 
 pub use areas::{Area, AreaMap, NeuronGains};
+pub use attribution::{Attribution, Contrast, attribute};
 pub use conversation::{AskMode, Conversation, DoneReason, Opening, Step};
 pub use engine::{EngineError, Residual, Session};
 pub use frame::{Frame, FrameRole};

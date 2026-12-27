@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::areas::AreaMap;
+use crate::attribution::Drivers;
 use crate::dims::{ALL_HEADS, HEADS, LAYERS};
 use crate::engine::Session;
 use crate::model::Model;
@@ -41,6 +42,8 @@ pub struct Frame {
     /// A row for each head, with its share of attention for each position up to this one.
     pub attention: Vec<u8>,
     pub lens: Vec<LensRow>,
+    /// What drove the next word.
+    pub drivers: Option<Drivers>,
 }
 
 /// The depths at which the page shows a guess.
@@ -65,7 +68,8 @@ pub fn decode_strength(stored: i8) -> f32 {
 }
 
 impl Frame {
-    /// Packs the session's latest token. It must have been read with logits.
+    /// Packs the session's latest token. It must have been read with logits. `next` is the token the
+    /// model chose to follow it, if it is choosing.
     pub(crate) fn capture(
         model: &Model,
         session: &Session,
@@ -73,6 +77,7 @@ impl Frame {
         token: TokenId,
         text: String,
         role: FrameRole,
+        next: Option<TokenId>,
     ) -> Self {
         let activations = session.activations().iter().zip(&map.usual);
         let heads = session.head_norms().iter().zip(&map.head_usual);
@@ -90,6 +95,7 @@ impl Frame {
             heads: heads.map(|(h, u)| (h / u * USUAL_HEAD) as u8).collect(),
             attention,
             lens: guesses(model, session),
+            drivers: Drivers::capture(model, session, map, next),
         }
     }
 }

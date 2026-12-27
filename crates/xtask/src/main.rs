@@ -1,6 +1,7 @@
 //! Project tasks: `cargo xtask <task>`.
 
 mod model;
+mod page;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,25 +22,35 @@ enum Task {
     FetchModel,
     /// Cut the model into the parts that the page downloads.
     SplitModel,
-    /// Put the parts into a built page. Trunk runs this by itself.
-    PlaceModel { site: Option<PathBuf> },
+    /// Put the model parts and the script hashes into a built page. Trunk runs this by itself.
+    FinishPage { site: Option<PathBuf> },
     /// Fetch and split the model, and build the page with it, ready to publish.
     Dist {
         /// The address the page will have, such as /synapse-scope/. The default works anywhere.
         #[arg(long, default_value = "./")]
         public_url: String,
     },
+    /// Test the built page in Chrome. Set CHROMEDRIVER, and CHROME if it is not found.
+    BrowserTest,
 }
 
 fn main() -> Result<()> {
     match Args::parse().task {
         Task::FetchModel => model::fetch(),
         Task::SplitModel => model::split(),
-        Task::PlaceModel { site } => {
+        Task::FinishPage { site } => {
             let site = site.or_else(|| std::env::var_os("TRUNK_STAGING_DIR").map(PathBuf::from));
-            model::place(&site.context("say where the page is")?)
+            let site = site.context("say where the page is")?;
+            page::allow_scripts(&site.join("index.html"))?;
+            model::place(&site)
         }
         Task::Dist { public_url } => dist(&public_url),
+        Task::BrowserTest => {
+            let mut tests = Command::new("cargo");
+            tests.args(["test", "--package", "synapse-e2e", "--", "--ignored"]);
+            ensure!(tests.status()?.success(), "a browser test failed");
+            Ok(())
+        }
     }
 }
 

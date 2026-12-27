@@ -176,7 +176,6 @@ impl Worker {
         match loaded.conversation.step(&loaded.model, &loaded.map) {
             Ok(Some(Step::Hidden)) => true,
             Ok(Some(Step::Frame(frame))) => {
-                let frame = Box::new(frame);
                 self.send(Event::Frame { request, frame });
                 true
             }
