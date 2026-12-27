@@ -1,12 +1,71 @@
 # Synapse Scope
 
-Chat with a small language model that runs inside a web page, and watch its 46,080 neurons and 270 attention heads work on every word.
+Watch what happens inside a language model while it answers you. Every dot is a real part of the model, and every flash is measured.
+
+There are two versions:
+
+| | In your browser | Your own models |
+|---|---|---|
+| **Model** | SmolLM2, which is small (135 million weights) | The ones [Ollama](https://ollama.com) runs on your computer, such as Llama 3.1 8B |
+| **Dots** | 46,080 neurons | One for each neuron (458,752 in Llama 3.1 8B), or for each expert in a mixture-of-experts model |
+| **You need** | A browser. Nothing to install. | Windows and Ollama |
+| **Your messages** | Never leave the page | Never leave your computer |
+
+## Look inside your own models
+
+![A reply from Llama 3.1 8B, underlined in the colors of the areas that led on it, below a brain-shaped cloud of dots](docs/your-models.png)
+
+1. Install [Ollama](https://ollama.com), get a model (`ollama pull llama3.1:8b`), and leave Ollama running.
+2. Download the Windows zip from the [latest release](../../releases/latest) and extract all of it.
+3. Double-click `Synapse Scope.cmd`. Your browser opens. Windows may warn you first, because the program is not signed.
+4. Pick a model and press **Set it up**. That takes a few minutes and a large download for each model, once.
+
+Then ask it something. **The response** shows the whole reply, each token underlined in the color of the area that responded most to it, with a chart of every area from the first token to the last. Click any token to see that moment in the brain. The attention heads, single neurons and likeliest next tokens are there too.
+
+### Is that really what Ollama ran?
+
+Ollama does not reveal what happens inside a model, only the words and how likely each one was. So this version works in two steps:
+
+1. Ollama writes the reply.
+2. [llama.cpp](https://github.com/ggml-org/llama.cpp) reads the same words through the same model, on the processor, and the program copies out every activation.
+
+Both say how likely each token was, and the page shows the two numbers side by side. When they agree, what you see is what happened in Ollama too. In our tests:
+
+| Model | Average difference | Largest | Tokens compared |
+|---|---|---|---|
+| `llama3.1:8b` | 0.7 percentage points | 10 | 394 |
+| `qwen3.5:9b` | 1.5 | 13 | 97 |
+| `qwen3-coder:30b` | 4.4 | 19 | 66 |
+| `ornith:35b` | 0.7 | 7 | 33 |
+
+A graphics card and a processor round differently, and that alone moved `qwen3-coder` by 2.4 points on average. In a later chat, a single token of it differed by 33. Trust single tokens less on that model.
+
+### What to expect
+
+- **Disk space.** Each model needs a second copy of its weights, downloaded from Ollama's library into `models/local/`, next to the program. If Ollama's own copy is in a form that llama.cpp cannot read, the current one from the library is used, and the page says so.
+- **Memory.** The second copy is read straight from the file, so the system can let go of it when memory runs short. A 35-billion-weight model (21 GB) was tested next to Ollama on a computer with 64 GB. With less memory, large models get slow.
+- **Which models.** Those from Ollama's library that chat in the Llama 3 or ChatML style, such as Llama 3 and Qwen. Setting up any other model ends with a message that says why it cannot be shown.
+- **Mixture-of-experts models** have too many neurons to draw. Each dot is a whole expert instead, lit by how much the model relied on it.
+- **Limits.** A chat holds 4,096 tokens and a reply 250. Thinking is switched off. Areas cannot be silenced.
+- **Privacy.** The program only listens on your own computer, and only answers its own page. The internet is used to set a model up, and for nothing else.
+
+### From a terminal
+
+```sh
+dist-local/synapse-local setup llama3.1:8b       # set a model up
+dist-local/synapse-local check llama3.1:8b       # compare Ollama with the replay, token by token
+dist-local/synapse-local                         # open the page
+```
+
+Only Windows on x86-64 has a download, and only there does the program fetch llama.cpp by itself. Elsewhere, build it yourself, and it says which llama.cpp release to put where. That has not been tested.
+
+## The version in your browser
 
 ![The page: a brain-shaped cloud of colored dots, with a conversation beside it](docs/screenshot.png)
 
-The page opens with a recording. Send a message, and it downloads the model once (98 MB) and runs it in your browser. There is no server and no tracking: your messages never leave the page.
+The page opens with a recording. Send a message, and it downloads the model once (98 MB) and runs it in your browser. There is no server and no tracking.
 
-## What it shows
+### What it shows
 
 - **The brain.** One dot for each neuron. Each token sweeps through the 30 layers in order.
 - **The conversation.** One element for each token. Earlier words light up by how much attention the current one pays them.
@@ -16,17 +75,7 @@ The page opens with a recording. Send a message, and it downloads the model once
 - **Single neurons.** What each one fires on, and which words it pushes toward and away from.
 - **What drove this word.** How much each neuron and layer raised or lowered the score of the word that came next.
 
-## What is real, and what is not
-
-- The weights are fixed, and all of them are used on every token. What varies is the **activations**, and those are what the page shows. Each neuron stands for 1,728 weights.
-- Brightness is a neuron's strength compared with its own usual level. **It is not importance.**
-- "What drove this word" does estimate influence, but only the direct effect. A neuron can also matter by feeding later layers, which it does not count.
-- The brain shape is drawn. A language model has no physical layout.
-- The areas come from running 60 chats on six topics and filing each neuron under the topic it responded to most. In 24 further chats, the matching area lit up most every time. About half the neurons (23,063) showed no clear favorite and are called General.
-- Silencing an area turns off its most specialized neurons, 0.74% to 3.15% of all neurons. In a small test of one prompt for each area, silencing Code, Numbers and Feelings removed the matching skill, while the same number of random neurons mostly did not. The effect was weak for Places and for Body and nature.
-- Findings about single neurons do not carry over to other models.
-
-## Known limits
+### Known limits
 
 - The model is tiny and often wrong. Try the example prompts first.
 - It remembers 512 tokens, about 350 words. A longer chat starts over, and a very long message is cut. The page says so when either happens.
@@ -35,12 +84,29 @@ The page opens with a recording. Send a message, and it downloads the model once
 - It needs WebAssembly SIMD, and WebGL2 for the brain. Without them, the rest of the page still works.
 - The loaded model takes about 125 MB of memory, and a full chat up to 60 MB more. Phones have not been tested.
 
+## What is real, and what is not
+
+For both versions:
+
+- The weights are fixed. What varies from token to token is the **activations**, and those are what the page shows.
+- Brightness is a neuron's strength compared with its own usual level. **It is not importance.**
+- The brain shape is drawn. A language model has no physical layout.
+- The areas come from running 60 chats on six topics and filing each neuron under the topic it responded to most. In 24 further chats, the matching area lit up most every time, in the browser's model and in the four others tested. Neurons without a clear favorite are called General.
+- Findings about single neurons do not carry over to other models.
+
+For the version in your browser:
+
+- About half the neurons (23,063) are General.
+- "What drove this word" does estimate influence, but only the direct effect. A neuron can also matter by feeding later layers, which it does not count.
+- Silencing an area turns off its most specialized neurons, 0.74% to 3.15% of all neurons. In a small test of one prompt for each area, silencing Code, Numbers and Feelings removed the matching skill, while the same number of random neurons mostly did not. The effect was weak for Places and for Body and nature.
+
 ## Build it
 
 You need [Rust](https://rustup.rs) (the right version installs itself), [Trunk](https://trunkrs.dev) 0.22.3 or later, and about 2 GB of disk space.
 
 ```sh
-cargo xtask dist                      # download the model and build the page into dist/
+cargo xtask dist                      # download the model and build the browser version into dist/
+cargo xtask build-local               # build the version for your own models into dist-local/
 cargo xtask fetch-model               # only download the model, for the tests
 cargo test --workspace                # test everything except the page
 cargo xtask browser-test              # test both pages in Chrome; needs chromedriver and build-local
@@ -55,41 +121,6 @@ cargo run --release -p synapse-cli -- chat "What is 12 plus 30?" --silence numbe
 cargo run --release -p synapse-cli -- inspect "What is 12 plus 30?"
 cargo run --release -p synapse-cli -- --help
 ```
-
-## Look inside your own models
-
-A second version does the same for the models that [Ollama](https://ollama.com) runs on your computer. Llama 3.1 8B, for example, has 458,752 neurons and 1,024 heads.
-
-On Windows, start Ollama and double-click `Synapse Scope.cmd`. It builds the program the first time, then opens your browser. Pick a model and press **Set it up**. That takes a few minutes for each model, once.
-
-Ollama does not reveal what happens inside a model, only the words and how likely each one was. So this version works in two steps:
-
-1. Ollama writes the reply.
-2. [llama.cpp](https://github.com/ggml-org/llama.cpp) reads the same words through the same weights, on the processor, and the program copies out every activation.
-
-Both say how likely each word was, and the page shows the two numbers side by side. When they agree, what you see is what happened in Ollama too.
-
-Below the brain, **The response** shows the whole reply, underlined in the color of the area that responded most to each token, with a chart of all areas from the first token to the last.
-
-What to expect:
-
-- **Disk space.** Each model needs a second copy of its weights, downloaded from Ollama's library into `models/local/`. If Ollama's own copy is in a form that llama.cpp cannot read, the current one from the library is used, and the page says so.
-- **Memory.** The second copy is read straight from the file, so the system can let go of it when memory runs short. A 35-billion-weight model (21 GB) was tested next to Ollama on a computer with 64 GB. With less memory, large models get slow.
-- **Which models.** Those from Ollama's library that chat in the Llama 3 or ChatML style, such as Llama 3 and Qwen. Setting up any other model ends with a message that says why it cannot be shown.
-- **Mixture-of-experts models** have too many neurons to draw. Each dot is a whole expert instead, lit by how much the model relied on it.
-- **Limits.** A chat holds 4,096 tokens and a reply 250. Thinking is switched off. Areas cannot be silenced.
-- **Privacy.** The program only listens on your own computer, and only answers its own page. The internet is used to set a model up, and for nothing else.
-
-The same from a terminal:
-
-```sh
-cargo xtask build-local                          # build it into dist-local/
-dist-local/synapse-local setup llama3.1:8b       # set a model up
-dist-local/synapse-local check llama3.1:8b       # compare Ollama with the replay, word by word
-dist-local/synapse-local                         # open the page
-```
-
-Only Windows on x86-64 downloads llama.cpp by itself. Elsewhere, the program says which release to put where. That has not been tested.
 
 ## How it works
 

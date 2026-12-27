@@ -1,0 +1,78 @@
+# Builds the Windows download. A version tag also puts it into a draft release, to be tested and
+# then published by hand.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash .github/install-tools.sh
+      - run: trunk build --release --locked
+        working-directory: crates/synapse-local-web
+      - name: Collect the licenses of the libraries inside
+        run: |
+          cargo metadata --locked --format-version 1 |
+            jq -r '.packages[] | select(.source != null) | [.name, .version, .license // "see below", .manifest_path] | @tsv' |
+            while IFS=$'\t' read -r name version license manifest; do
+              printf '\n==== %s %s (%s)\n' "$name" "$version" "$license"
+              find "$(dirname "$manifest")" -maxdepth 1 -type f \( -iname 'license*' -o -iname 'copying*' -o -iname 'notice*' \) -exec cat {} +
+            done > dist-local/THIRD-PARTY.txt
+          test "$(grep -c '^==== ' dist-local/THIRD-PARTY.txt)" -gt 50
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: page
+          path: dist-local
+          if-no-files-found: error
+
+  windows:
+    needs: page
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked --package synapse-local
+        env:
+          # So that it runs without Microsoft's runtime being installed.
+          RUSTFLAGS: -C target-feature=+crt-static
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: page
+          path: dist-local
+      - name: Pack
+        run: |
+          version=$(cargo pkgid --package synapse-local | sed 's/.*[#@]//')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag is $GITHUB_REF_NAME, but the version is $version."; exit 1
+          fi
+          name="synapse-scope-$version-windows-x64"
+          mkdir -p "out/$name"
+          cp target/release/synapse-local.exe dist-local/
+          cp -r dist-local "Synapse Scope.cmd" LICENSE NOTICE "out/$name/"
+          mv "out/$name/dist-local/THIRD-PARTY.txt" "out/$name/"
+          (cd out && 7z a -tzip "$name.zip" "$name")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: out/*.zip
+          if-no-files-found: error
+      - name: Draft the release
+        if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" out/*.zip --draft --verify-tag --title "Synapse Scope ${GITHUB_REF_NAME#v}" --notes "To be written."
+        env:
+          GH_TOKEN: ${{ github.token }}
