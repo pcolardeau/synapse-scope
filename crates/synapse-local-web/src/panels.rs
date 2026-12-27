@@ -15,7 +15,7 @@ use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlElement, KeyboardEvent, MouseEvent};
 
 use crate::client::Scope;
-use crate::viewer::Speaker;
+use crate::viewer::{CLEARLY, Response, Speaker, leader};
 use crate::{grouped, unit_word};
 
 const IDEAS: [&str; 4] = [
@@ -277,6 +277,171 @@ pub fn Composer(scope: Scope) -> impl IntoView {
     }
 }
 
+/// The strongest response that fits in the chart. The bars in `Areas` end there too.
+const TALLEST: f32 = 2.5;
+
+/// The whole reply: what it says, and how each area responded from token to token.
+#[component]
+pub fn TheResponse(scope: Scope) -> impl IntoView {
+    let response = Memo::new(move |_| scope.read(|v| v.response()).unwrap_or_default());
+    let current = Memo::new(move |_| scope.read(|v| v.current()));
+    let shares = Memo::new(move |_| response.with(|r| scope.read(|v| v.led(&r.tokens))));
+    let empty = Memo::new(move |_| response.with(|r| r.tokens.is_empty()));
+
+    let canvas_ref = NodeRef::<Canvas>::new();
+    let resized = RwSignal::new(0u32);
+    Effect::new(move || {
+        if let Some(canvas) = canvas_ref.get() {
+            on_resize(&canvas, move || resized.update(|n| *n += 1));
+        }
+    });
+    Effect::new(move || {
+        resized.track();
+        let current = current.get();
+        response.with(|r| {
+            let levels: Vec<_> = scope
+                .viewer
+                .with_untracked(|v| r.tokens.iter().map(|&t| v.levels_at(t)).collect());
+            let at = r.tokens.iter().position(|&t| t == current);
+            if let Some(canvas) = canvas_ref.get() {
+                draw_response(&canvas, &levels, at);
+            }
+        });
+    });
+    let on_chart = move |event: MouseEvent| {
+        let Some(canvas) = canvas_ref.get_untracked() else {
+            return;
+        };
+        let bounds = canvas.get_bounding_client_rect();
+        let x = f64::from(event.client_x()) - bounds.left();
+        let token = response.with_untracked(|r| {
+            let step = column(bounds.width(), r.tokens.len());
+            r.tokens.get((x.max(0.0) / step) as usize).copied()
+        });
+        if let Some(token) = token {
+            scope.update(|v| v.jump(token));
+        }
+    };
+    let summary = move || {
+        let shares = shares.get();
+        let mut areas: Vec<Area> = Area::ALL.into_iter().collect();
+        areas.retain(|&a| shares[a as usize] > 0.0);
+        areas.sort_by(|&a, &b| shares[b as usize].total_cmp(&shares[a as usize]));
+        let share = |area: Area| percent(shares[area as usize]);
+        match areas[..] {
+            [] => "No area stood out in this reply.".into(),
+            [first] => format!("{} led on {} of the reply.", first.name(), share(first)),
+            [first, second, ..] => format!(
+                "{} led on {} of the reply, then {} on {}.",
+                first.name(),
+                share(first),
+                second.name(),
+                share(second)
+            ),
+        }
+    };
+    let word = move |index: usize| {
+        let (text, levels) = scope.viewer.with_untracked(|v| {
+            let text = v.moment_at(index).map(|m| m.text.clone());
+            (text.unwrap_or_default(), v.levels_at(index))
+        });
+        let lead = leader(&levels);
+        view! {
+            <span
+                class="said"
+                class:cur=move || current.get() == index
+                style:border-bottom-color=lead.map(|(area, _)| area_color(area))
+                title=lead.map(|(area, level)| format!("{}: {level:.1}×", area.name()))
+                on:click=move |_| scope.update(|v| v.jump(index))
+            >
+                {text}
+            </span>
+        }
+    };
+    let row = move |area: Area| {
+        view! {
+            <span class="name"><i style:background=area_color(area)></i>{area.name()}</span>
+            <span class="num small mean">{move || (area != Area::General).then(|| match shares.with(|s| s[area as usize]) { 0.0 => "0%".into(), share => percent(share) })}</span>
+        }
+    };
+    view! {
+        <section id="response">
+            <h2>"The response"</h2>
+            <p class="small soft">{move || response.with(|r| format!("To “{}”", r.question))}</p>
+            <p id="unsaid" class="soft" hidden=move || !empty.get()>"The reply has not started yet."</p>
+            <div id="whole" hidden=move || empty.get()>
+                <div id="said">
+                    // The key has the question too, because a new chat counts from 0 again.
+                    <For
+                        each=move || {
+                            let Response { question, tokens } = response.get();
+                            tokens.into_iter().map(move |t| (t, question.clone()))
+                        }
+                        key=|key| key.clone()
+                        children=move |(index, _)| word(index)
+                    />
+                </div>
+                <div>
+                    <p id="summary">{summary}</p>
+                    <div id="course">
+                        <canvas
+                            node_ref=canvas_ref
+                            role="img"
+                            aria-label="How strongly each area responded, from the first token of the reply to the last"
+                            on:click=on_chart
+                        ></canvas>
+                        {Area::ALL.map(row).collect_view()}
+                    </div>
+                    <p class="small soft">
+                        "From the first token to the last. The line in each row is that area's own average, and bars well above it are bright. An area leads on a token when it is the furthest above its average, by a tenth or more. The text is underlined in its color, and the numbers say how much of the reply each area led on. Click a token or a bar to see it in the brain."
+                    </p>
+                </div>
+            </div>
+        </section>
+    }
+}
+
+/// The width of one token in the chart. A short reply does not fill it.
+fn column(width: f64, tokens: usize) -> f64 {
+    (width / tokens.max(1) as f64).min(28.0)
+}
+
+fn draw_response(canvas: &web_sys::HtmlCanvasElement, levels: &[[f32; 7]], at: Option<usize>) {
+    let ratio = pixel_ratio();
+    let width = f64::from(canvas.client_width()) * ratio;
+    let height = f64::from(canvas.client_height()) * ratio;
+    let context = canvas.get_context("2d").ok().flatten();
+    let context = context.and_then(|c| c.dyn_into::<CanvasRenderingContext2d>().ok());
+    let Some(context) = context.filter(|_| width > 0.0) else {
+        return;
+    };
+    canvas.set_width(width as u32);
+    canvas.set_height(height as u32);
+    let step = column(width / ratio, levels.len()) * ratio;
+    let gap = (step * 0.15).min(2.0 * ratio);
+    let row = height / Area::ALL.len() as f64;
+    let room = row - 6.0 * ratio;
+    if let Some(at) = at {
+        context.set_fill_style_str("#4a444a");
+        context.fill_rect(at as f64 * step, 0.0, step.max(2.0 * ratio), height);
+    }
+    for area in Area::ALL {
+        let floor = (area as usize + 1) as f64 * row;
+        context.set_fill_style_str(area_color(area));
+        for (index, levels) in levels.iter().enumerate() {
+            let level = levels[area as usize];
+            let tall = f64::from((level / TALLEST).min(1.0)) * room;
+            context.set_global_alpha(if level >= CLEARLY { 1.0 } else { 0.4 });
+            context.fill_rect(index as f64 * step, floor - tall, step - gap, tall);
+        }
+        context.set_global_alpha(0.6);
+        context.set_fill_style_str(INK);
+        let average = floor - room / f64::from(TALLEST);
+        context.fill_rect(0.0, average, step * levels.len() as f64, ratio.min(1.5));
+        context.set_global_alpha(1.0);
+    }
+}
+
 #[component]
 pub fn Areas(scope: Scope) -> impl IntoView {
     let levels = Memo::new(move |_| scope.read(|v| v.area_levels()));
@@ -300,7 +465,7 @@ pub fn Areas(scope: Scope) -> impl IntoView {
     };
     view! {
         <section>
-            <h2>"Which areas are lighting up"</h2>
+            <h2>"Which areas are lighting up on this token"</h2>
             <p class="small soft">"Activity on this token against each area's own average (the tick)."</p>
             <div id="areas">{Area::ALL.map(row).collect_view()}</div>
         </section>

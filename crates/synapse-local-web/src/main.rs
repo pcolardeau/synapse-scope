@@ -16,7 +16,8 @@ use synapse_protocol::local::{Readiness, Unit};
 
 use client::Scope;
 use panels::{
-    Agreement, Areas, Composer, Conversation, Heads, NextWord, Transport, Units, WhatIsReal,
+    Agreement, Areas, Composer, Conversation, Heads, NextWord, TheResponse, Transport, Units,
+    WhatIsReal,
 };
 use viewer::Viewer;
 
@@ -244,6 +245,7 @@ fn App() -> impl IntoView {
             </div>
             {move || anatomy.get().map(|anatomy| view! {
                 <div class="measured" hidden=move || quiet.get()>
+                <TheResponse scope/>
                 <Areas scope/>
                 <div class="three">
                     <NextWord scope/>

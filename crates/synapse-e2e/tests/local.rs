@@ -111,6 +111,14 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
             .contains("Over 2 words, they differ by 2.0")
     );
     ensure!(page.eval("document.querySelectorAll('.area').length")? == 7);
+    // The whole reply, which leads to its tokens.
+    ensure!(page.text("#said")? == "Hi there");
+    ensure!(page.text("#summary")?.contains(" of the reply"));
+    page.click(".said")?;
+    page.wait(
+        "document.querySelector('.tok.cur').textContent === 'Hi'",
+        SOON,
+    )?;
     ensure!(page.eval("document.querySelectorAll('#strong button').length")? == 5);
     page.click("#strong button")?;
     page.wait("document.querySelector('#cell') !== null", SOON)?;

@@ -69,6 +69,8 @@ Ollama does not reveal what happens inside a model, only the words and how likel
 
 Both say how likely each word was, and the page shows the two numbers side by side. When they agree, what you see is what happened in Ollama too.
 
+Below the brain, **The response** shows the whole reply, underlined in the color of the area that responded most to each token, with a chart of all areas from the first token to the last.
+
 What to expect:
 
 - **Disk space.** Each model needs a second copy of its weights, downloaded from Ollama's library into `models/local/`. If Ollama's own copy is in a form that llama.cpp cannot read, the current one from the library is used, and the page says so.

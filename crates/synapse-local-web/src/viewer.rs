@@ -10,6 +10,9 @@ use synapse_protocol::local::{Anatomy, Ask, LOOKS, ModelInfo, Moment, Readiness,
 /// Older tokens keep their words but lose their details, because each has up to half a megabyte.
 const DETAILED: usize = 700;
 
+/// How far above its average an area must be to stand out.
+pub const CLEARLY: f32 = 1.1;
+
 /// Something for the page to ask the server.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
@@ -52,6 +55,21 @@ pub struct Agreement {
     pub largest: f32,
 }
 
+/// A question and the reply to it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Response {
+    pub question: String,
+    /// The reply's places in the list of moments.
+    pub tokens: Vec<usize>,
+}
+
+/// The topic furthest above its own average, if one clearly is.
+pub fn leader(levels: &[f32; 7]) -> Option<(Area, f32)> {
+    let topics = Area::ALL.into_iter().zip(*levels);
+    let clear = topics.filter(|&(area, level)| area != Area::General && level >= CLEARLY);
+    clear.max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
 #[derive(Debug)]
 pub struct Viewer {
     models: Vec<ModelInfo>,
@@ -66,6 +84,8 @@ pub struct Viewer {
     note: Option<&'static str>,
 
     moments: Vec<Arc<Moment>>,
+    /// Each moment's area levels. They stay when an old moment loses its details.
+    levels: Vec<[f32; 7]>,
     turns: Vec<Turn>,
     serial: u64,
     chat: u32,
@@ -95,6 +115,7 @@ impl Viewer {
             status: "Looking for your models…".into(),
             note: None,
             moments: Vec::new(),
+            levels: Vec::new(),
             turns: Vec::new(),
             serial: 0,
             chat,
@@ -316,6 +337,7 @@ impl Viewer {
                 None
             }
         };
+        self.levels.push(self.measure(&moment));
         self.moments.push(Arc::new(moment));
         if let Some(old) = index.checked_sub(DETAILED) {
             let old = &mut self.moments[old];
@@ -349,6 +371,7 @@ impl Viewer {
 
     fn cut(&mut self, length: usize) {
         self.moments.truncate(length);
+        self.levels.truncate(length);
         for turn in &mut self.turns {
             turn.tokens.retain(|&t| t < length);
         }
@@ -484,8 +507,45 @@ impl Viewer {
 
     /// Each area's mean strength on this token, as a multiple of its own average.
     pub fn area_levels(&self) -> [f32; 7] {
+        self.levels_at(self.current)
+    }
+
+    pub fn levels_at(&self, index: usize) -> [f32; 7] {
+        self.levels.get(index).copied().unwrap_or_default()
+    }
+
+    /// The question that the current token belongs to, with its reply so far.
+    pub fn response(&self) -> Option<Response> {
+        let asked = |t: &Turn| t.speaker == Speaker::You && t.tokens[0] <= self.current;
+        let at = self.turns.iter().rposition(asked)?;
+        let words = self.turns[at]
+            .tokens
+            .iter()
+            .map(|&t| &*self.moments[t].text);
+        let reply = self
+            .turns
+            .get(at + 1)
+            .filter(|t| t.speaker == Speaker::Model);
+        Some(Response {
+            question: words.collect::<String>().trim().into(),
+            tokens: reply.map(|t| t.tokens.clone()).unwrap_or_default(),
+        })
+    }
+
+    /// The share of some tokens on which each area led. On the rest, none stood out.
+    pub fn led(&self, tokens: &[usize]) -> [f32; 7] {
+        let mut shares = [0f32; 7];
+        for &token in tokens {
+            if let Some((area, _)) = leader(&self.levels_at(token)) {
+                shares[area as usize] += 1.0 / tokens.len() as f32;
+            }
+        }
+        shares
+    }
+
+    fn measure(&self, moment: &Moment) -> [f32; 7] {
         let (mut sums, mut counts) = ([0f32; 7], [0f32; 7]);
-        let (Some(moment), Some(anatomy)) = (self.moment(), &self.anatomy) else {
+        let Some(anatomy) = &self.anatomy else {
             return sums;
         };
         for (&stored, &area) in moment.activations.iter().zip(&*self.area) {
@@ -651,10 +711,18 @@ mod tests {
         assert_eq!((light.len(), hidden), (3, 0.75));
         viewer.select_head(Some(1));
         assert_eq!(viewer.attention().1, 0.0);
-        // A second question starts new turns.
+        // The response is there from the question on.
+        viewer.jump(0);
+        let response = viewer.response().unwrap();
+        assert_eq!((&*response.question, &*response.tokens), ("hi", &[2][..]));
+        assert_eq!(leader(&viewer.levels_at(2)).unwrap().0, Area::Code);
+        assert_eq!(viewer.led(&response.tokens)[Area::Code as usize], 1.0);
+        assert_eq!(leader(&[1.0; 7]), None);
+        // A second question starts new turns, and has no reply yet.
         viewer.ask("more".into());
         viewer.hear(moment("more", FrameRole::User, 9));
         assert_eq!(viewer.turns().len(), 3);
+        assert!(viewer.response().unwrap().tokens.is_empty());
     }
 
     #[test]
@@ -704,6 +772,8 @@ mod tests {
         assert!(viewer.strongest(5).is_empty() && viewer.fires_on(9).is_empty());
         assert_eq!(viewer.attention(), (Vec::new(), 0.0));
         assert_eq!(viewer.area_levels(), [0.0; 7]);
+        assert!(viewer.response().is_none());
+        assert_eq!(viewer.led(&[]), [0.0; 7]);
         viewer.lost("gone");
     }
 
@@ -717,6 +787,7 @@ mod tests {
         }
         assert!(viewer.moment_at(0).unwrap().activations.is_empty());
         assert!(!viewer.moment_at(1).unwrap().activations.is_empty());
+        assert_eq!(viewer.levels_at(0), viewer.levels_at(1));
         assert_eq!(viewer.moment_at(1).unwrap().text, "w");
     }
 }
