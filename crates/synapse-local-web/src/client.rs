@@ -50,6 +50,7 @@ impl Scope {
                 Request::Ask(ask) => self.send("api/ask", &ask),
                 Request::Compare(compare) => self.send("api/origin", &compare),
                 Request::Guard(ask) => self.send("api/guard", &ask),
+                Request::Rethink(again) => self.send("api/certainty", &again),
                 Request::Stop => self.stop(),
                 Request::Reload => {
                     let _ = window().location().reload();

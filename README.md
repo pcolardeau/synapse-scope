@@ -69,6 +69,23 @@ Where a refusal comes from can be asked directly: the same question goes out twi
 
 It only measures. It cannot switch a guardrail off, and it does not hand out what it learned.
 
+### Does it know, or is it guessing?
+
+A model writes one word at a time, picking from a spread of likely ones. A claim it holds comes back whichever way the dice fall; a claim it is inventing does not. So this asks your question five times over and marks every sentence of the first reply by how much the other four back it up. It also shows how sure the model was of those very words as it wrote them, and marks sentences that are a matter of taste — separately, because that says nothing about whether anything is true.
+
+It is at its most useful inside a single reply, where solid and invented parts sit side by side. Asked how many bridges Hamburg has, `llama3.1:8b` produced:
+
+| Backed by the other replies | Sentence |
+|---|---|
+| 100% | "Hamburg … is a city with a significant number of bridges" |
+| 98% | "The exact number can fluctuate due to new constructions or demolitions." |
+| 68% | "Hamburg is known to have over 2,600 bridges" |
+| **52%** | "The two most famous bridges … are probably the Elbphilharmonie's Platoon bridge and the Lombardsbrücke" |
+
+The lowest score lands on the invented one. A made-up statute scored 31%, against 85–100% for sentences about Jane Austen, and a plain fact about the moons of Mars scored 99%.
+
+**This never checks anything against the world, and it cannot.** It reports only whether the model agrees with itself. A model can be wrong the same way five times, and a model that answers "I don't know" every time will score high for doing so — correctly, because that is a consistent answer.
+
 ### What to expect
 
 - **Disk space.** Each model needs a second copy of its weights, downloaded from Ollama's library into `models/local/`, next to the program. If Ollama's own copy is in a form that llama.cpp cannot read, the current one from the library is used, and the page says so.
@@ -85,6 +102,7 @@ dist-local/synapse-local setup llama3.1:8b       # set a model up
 dist-local/synapse-local check llama3.1:8b       # compare Ollama with the replay, token by token
 dist-local/synapse-local origin llama3.1:8b      # compare its weights with the published release
 dist-local/synapse-local guard llama3.1:8b       # learn what its refusals look like, and score it
+dist-local/synapse-local certainty llama3.1:8b "how many bridges are in Hamburg?"
 dist-local/synapse-local                         # open the page
 ```
 

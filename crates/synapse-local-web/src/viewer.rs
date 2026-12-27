@@ -6,7 +6,8 @@ use synapse_brain::{Layout, Shape};
 use synapse_core::frame::decode_strength;
 use synapse_core::{Area, FrameRole};
 use synapse_protocol::local::{
-    Anatomy, Ask, Compare, GuardAsk, GuardInfo, LOOKS, ModelInfo, Moment, Origin, Readiness, Update,
+    Again, Anatomy, Ask, Certainty, Compare, GuardAsk, GuardInfo, LOOKS, ModelInfo, Moment, Origin,
+    Readiness, Update,
 };
 
 /// A question asked without, and then with, the maker's packed instructions: how strongly each
@@ -27,6 +28,7 @@ pub enum Request {
     Ask(Ask),
     Compare(Compare),
     Guard(GuardAsk),
+    Rethink(Again),
     /// Drop the open request.
     Stop,
     /// The model is set up, so start again with it.
@@ -41,6 +43,7 @@ enum Doing {
     Answering,
     Comparing,
     Guarding,
+    Rethinking,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +117,8 @@ pub struct Viewer {
     origin: Option<Result<Origin, String>>,
     /// How well the refusal probe works, once one has been learned.
     guard: Option<GuardInfo>,
+    /// What came of asking one question several times over.
+    certainty: Option<Certainty>,
     /// The same question without and with the maker's packed instructions.
     guard_source: Option<Result<BothWays, String>>,
 }
@@ -147,6 +152,7 @@ impl Viewer {
             origin: None,
             guard: None,
             guard_source: None,
+            certainty: None,
         }
     }
 
@@ -286,6 +292,26 @@ impl Viewer {
         self.origin.as_ref()
     }
 
+    /// Asks one question several times over.
+    pub fn rethink(&mut self, question: String) -> Vec<Request> {
+        let model = self.chosen.clone().filter(|_| self.can_ask());
+        let Some(model) = model.filter(|_| !question.trim().is_empty()) else {
+            return Vec::new();
+        };
+        self.doing = Doing::Rethinking;
+        self.progress = Some(0.0);
+        self.certainty = None;
+        vec![Request::Rethink(Again { model, question })]
+    }
+
+    pub fn rethinking(&self) -> bool {
+        self.doing == Doing::Rethinking
+    }
+
+    pub fn certainty(&self) -> Option<&Certainty> {
+        self.certainty.as_ref()
+    }
+
     /// Learns what this model's refusals look like inside it.
     pub fn learn_guard(&mut self) -> Vec<Request> {
         let Some(model) = self.chosen.clone().filter(|_| self.can_ask()) else {
@@ -385,6 +411,10 @@ impl Viewer {
                     status = format!("{status} {note}");
                 }
                 self.end(status);
+            }
+            Update::Certainty(found) => {
+                self.end(format!("Asked it {} times.", found.runs));
+                self.certainty = Some(found);
             }
             Update::Guard(info) => {
                 self.end("The refusal probe is ready.".into());

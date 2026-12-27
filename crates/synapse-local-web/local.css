@@ -52,3 +52,17 @@ blockquote { margin: 8px 0 0; padding: 10px 14px; max-width: 68ch; background: v
 #bothresult { display: grid; gap: 6px; margin-top: 12px; }
 #bothresult blockquote { font-size: 14px; margin-bottom: 6px; }
 #guardq { flex: 1 1 260px; min-height: 44px; border: 1px solid var(--line); background: var(--up); border-radius: 10px; padding: 0 14px; }
+
+/* Knows or guesses */
+#knowq { flex: 1 1 260px; min-height: 44px; border: 1px solid var(--line); background: var(--up); border-radius: 10px; padding: 0 14px; }
+#claims { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 10px; }
+.claim { border-left: 3px solid var(--line); padding: 2px 0 2px 12px; }
+.claim .text { margin: 0; }
+.claim .marks { margin: 3px 0 0; display: flex; flex-wrap: wrap; gap: 10px; font-size: 13px; color: var(--soft); }
+.claim .verdict { font-weight: 500; }
+.claim.held { border-left-color: #4da3e2; }
+.claim.partly { border-left-color: #c9a227; }
+.claim.alone { border-left-color: #c9a227; }
+.claim.changed { border-left-color: #e24d8b; }
+.claim.changed .verdict { color: #e24d8b; }
+.claim .taste { border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; }

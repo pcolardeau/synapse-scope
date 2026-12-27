@@ -1,5 +1,6 @@
 //! The page for your own models: Ollama writes, and a replay of the same words shows what fired.
 
+mod certainty;
 mod client;
 mod guard;
 mod origin;
@@ -16,6 +17,7 @@ use synapse_core::FrameRole;
 use synapse_core::frame::{USUAL_HEAD, decode_strength};
 use synapse_protocol::local::{Readiness, Unit};
 
+use certainty::Knows;
 use client::Scope;
 use guard::Guardrail;
 use origin::Altered;
@@ -258,6 +260,7 @@ fn App() -> impl IntoView {
                 </div>
                 <Agreement scope newer=anatomy.newer/>
                 </div>
+                <Knows scope/>
                 <Guardrail scope/>
                 <Altered scope anatomy=anatomy.clone()/>
                 <WhatIsReal anatomy/>

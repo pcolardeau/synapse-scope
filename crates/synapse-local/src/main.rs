@@ -1,5 +1,6 @@
 //! Shows what happens inside the models that Ollama runs on this computer.
 
+mod certainty;
 mod chat;
 mod gguf;
 mod guard;
@@ -53,6 +54,8 @@ struct Args {
 enum Task {
     /// Get a model's weights and learn its areas. The page can do this too.
     Setup { models: Vec<String> },
+    /// Ask one question several times and mark the claims that change.
+    Certainty { model: String, question: String },
     /// Learn what this model's refusals look like inside it, and test the probe.
     Guard { models: Vec<String> },
     /// Compare a model's weights with a release that people know. Reads a sample of them from the
@@ -73,6 +76,37 @@ fn main() -> Result<()> {
     if let Some(Task::Check { models }) = args.task {
         for model in models {
             check(&shelf, &ollama, &model)?;
+        }
+        return Ok(());
+    }
+    if let Some(Task::Certainty { model, question }) = args.task {
+        shelf.fetch_engine(&mut |_| Ok(()))?;
+        let llama = Arc::new(Llama::load(&shelf.engine())?);
+        let tag = ollama.models()?.into_iter().find(|t| t.name == model);
+        let tag = tag.with_context(|| format!("Ollama has no model called {model}"))?;
+        let (mut replay, lesson) = lesson::open(&shelf, &llama, &tag.digest)?;
+        let found = certainty::measure(
+            &ollama,
+            &mut replay,
+            &lesson,
+            &model,
+            &question,
+            &mut |part| {
+                print!("\r  {:.0}%   ", part * 100.0);
+                std::io::stdout().flush()?;
+                Ok(())
+            },
+        )?;
+        println!("\r{}\n", found.reply.trim());
+        for claim in &found.claims {
+            println!(
+                "  agreed {:>4.0}%  differed {:>4.0}%  sure {:>4.0}%  opinion {:>4.0}%  {}",
+                claim.agreed * 100.0,
+                claim.differed * 100.0,
+                claim.sure * 100.0,
+                claim.opinion * 100.0,
+                claim.text.trim()
+            );
         }
         return Ok(());
     }

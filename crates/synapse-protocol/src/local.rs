@@ -61,6 +61,32 @@ pub struct Anatomy {
     pub relatives: Vec<String>,
 }
 
+/// One sentence of a reply, and how well it survived being asked again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Claim {
+    pub text: String,
+    /// How much the other replies back this up, from 0 to 1.
+    pub agreed: f32,
+    /// How much the strongest other reply says otherwise, from 0 to 1. Kept apart from `agreed`,
+    /// because a claim that did not come up again is not a claim the model took back.
+    pub differed: f32,
+    /// How sure the model was of these words as it wrote them, from 0 to 1.
+    pub sure: f32,
+    /// How much it is a matter of taste rather than a claim about the world. Reported on its own,
+    /// and never counted towards whether anything is true.
+    pub opinion: f32,
+}
+
+/// What came of asking the same question several times.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Certainty {
+    pub question: String,
+    /// The reply that is shown. The others are only used to mark it.
+    pub reply: String,
+    pub claims: Vec<Claim>,
+    pub runs: u32,
+}
+
 /// How well a model's refusal probe works. The probe itself never leaves the computer.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GuardInfo {
@@ -170,6 +196,8 @@ pub enum Update {
         cut: bool,
     },
     Origin(Origin),
+    /// The same question, asked several times over.
+    Certainty(Certainty),
     /// A refusal probe was learned.
     Guard(GuardInfo),
     /// The same question without, and then with, the maker's packed instructions.
@@ -188,6 +216,13 @@ pub struct Ask {
     /// A new number starts a new chat.
     pub chat: u32,
     pub text: String,
+}
+
+/// A question to put to a model several times over.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Again {
+    pub model: String,
+    pub question: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

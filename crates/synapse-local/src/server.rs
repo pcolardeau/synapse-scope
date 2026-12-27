@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use synapse_protocol::local::{
-    self, Ask, Compare, GuardAsk, GuardInfo, ModelInfo, Readiness, Update,
+    self, Again, Ask, Compare, GuardAsk, GuardInfo, ModelInfo, Readiness, Update,
 };
 
+use crate::certainty;
 use crate::chat::{Session, anatomy};
 use crate::guard;
 use crate::lesson;
@@ -93,6 +94,9 @@ impl Server {
                     "/api/open" => self.open(&serde_json::from_slice(&request.body)?, &mut tell),
                     "/api/setup" => self.setup(&serde_json::from_slice(&request.body)?, &mut tell),
                     "/api/guard" => self.guard(&serde_json::from_slice(&request.body)?, &mut tell),
+                    "/api/certainty" => {
+                        self.certainty(&serde_json::from_slice(&request.body)?, &mut tell)
+                    }
                     "/api/origin" => {
                         self.origin(&serde_json::from_slice(&request.body)?, &mut tell)
                     }
@@ -225,6 +229,24 @@ impl Server {
             *session = Some(fresh);
         }
         tell(Update::Ready)
+    }
+
+    /// Asks one question several times over and marks the claims that do not hold.
+    fn certainty(&self, again: &Again, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = session.as_mut().context("no model is loaded")?;
+        tell(Update::Status("Asking it again, and again…".into()))?;
+        let name = session.name.clone();
+        let (replay, lesson, _) = session.parts();
+        let found = certainty::measure(
+            &self.ollama,
+            replay,
+            lesson,
+            &name,
+            &again.question,
+            &mut |part| tell(Update::Progress(part)),
+        )?;
+        tell(Update::Certainty(found))
     }
 
     /// Learns the refusal probe, or tests where a refusal comes from.

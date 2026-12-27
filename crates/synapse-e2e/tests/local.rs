@@ -8,7 +8,8 @@ use anyhow::{Result, ensure};
 use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
 use synapse_protocol::local::{
-    Anatomy, Finding, GuardInfo, LOOKS, ModelInfo, Moment, Origin, Readiness, Unit, Update, write,
+    Anatomy, Certainty, Claim, Finding, GuardInfo, LOOKS, ModelInfo, Moment, Origin, Readiness,
+    Unit, Update, write,
 };
 
 const SOON: Duration = Duration::from_secs(60);
@@ -111,6 +112,33 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
             ])?,
         ),
         (
+            "api/certainty",
+            stream(&[
+                Update::Progress(0.5),
+                Update::Certainty(Certainty {
+                    question: "Who built it?".into(),
+                    reply: "It was built in 1910. Nobody really knows why.".into(),
+                    runs: 5,
+                    claims: vec![
+                        Claim {
+                            text: "It was built in 1910.".into(),
+                            agreed: 0.95,
+                            differed: 0.05,
+                            sure: 0.9,
+                            opinion: 0.02,
+                        },
+                        Claim {
+                            text: "Nobody really knows why.".into(),
+                            agreed: 0.2,
+                            differed: 0.8,
+                            sure: 0.4,
+                            opinion: 0.9,
+                        },
+                    ],
+                }),
+            ])?,
+        ),
+        (
             "api/guard",
             stream(&[
                 Update::Progress(0.5),
@@ -166,6 +194,19 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     page.wait("document.querySelector('.found') !== null", SOON)?;
     ensure!(page.text(".found")?.contains("9 of the 10 blocks"));
     ensure!(page.eval("document.querySelectorAll('.apart span').length")? == 3);
+    // Asking the same question five times over, and what held.
+    page.press("#knowq", "Who built it?")?;
+    page.click("#askfive")?;
+    page.wait(
+        "document.querySelectorAll('#claims .claim').length === 2",
+        SOON,
+    )?;
+    ensure!(page.eval("document.querySelectorAll('#claims .held').length")? == 1);
+    ensure!(page.eval("document.querySelectorAll('#claims .changed').length")? == 1);
+    // The opinion is marked apart from whether it held.
+    ensure!(page.eval("document.querySelectorAll('#claims .taste').length")? == 1);
+    ensure!(page.text("#claims")?.contains("backed 95%"));
+
     // A guardrail: learning the probe, then what it marks in the reply.
     ensure!(
         page.text("#guardrail")?
