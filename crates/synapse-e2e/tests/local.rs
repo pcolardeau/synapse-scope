@@ -7,7 +7,9 @@ use std::time::Duration;
 use anyhow::{Result, ensure};
 use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
-use synapse_protocol::local::{Anatomy, LOOKS, ModelInfo, Moment, Readiness, Unit, Update, write};
+use synapse_protocol::local::{
+    Anatomy, Finding, LOOKS, ModelInfo, Moment, Origin, Readiness, Unit, Update, write,
+};
 
 const SOON: Duration = Duration::from_secs(60);
 const LAYERS: usize = 3;
@@ -66,6 +68,8 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
             base: [0.5; 7],
             score: (23, 24),
             newer: false,
+            system: Some("Be brief.".into()),
+            relatives: vec!["known:1b".into()],
         },
         area: (0..units).map(|i| Area::ALL[i % 7]).collect(),
         choosy: vec![100; units],
@@ -85,6 +89,24 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
         ("api/models", serde_json::to_vec(&models)?),
         ("api/open", stream(&[anatomy, Update::Ready])?),
         ("api/ask", stream(&reply)?),
+        (
+            "api/origin",
+            stream(&[
+                Update::Progress(0.5),
+                Update::Origin(Origin {
+                    against: "known:1b".into(),
+                    finding: Finding::OneDirection,
+                    shared: 40,
+                    identical: 20,
+                    changed: 0,
+                    layers: vec![0.0, 0.05, 0.04],
+                    direction: Some((9, 10)),
+                    extra: 0,
+                    missing: 0,
+                    settings: vec!["the list of tokens".into()],
+                }),
+            ])?,
+        ),
         (
             "api/setup",
             stream(&[Update::Failed("the disk is full".into())])?,
@@ -124,6 +146,12 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     page.wait("document.querySelector('#cell') !== null", SOON)?;
     // Only two of the three layers have heads to look through.
     ensure!(page.eval("document.querySelectorAll('#hsel optgroup').length")? == 2);
+    // Its weights against a known release, and what was packed with it.
+    ensure!(page.text("#packed")? == "Be brief.");
+    page.click("#compare")?;
+    page.wait("document.querySelector('.found') !== null", SOON)?;
+    ensure!(page.text(".found")?.contains("9 of the 10 blocks"));
+    ensure!(page.eval("document.querySelectorAll('.apart span').length")? == 3);
     page.click("#fresh")?;
     page.wait("document.querySelectorAll('.tok').length === 0", SOON)?;
     ensure!(page.problems()?.is_empty(), "{:?}", page.problems()?);

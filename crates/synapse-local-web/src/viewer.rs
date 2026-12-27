@@ -5,7 +5,9 @@ use std::sync::Arc;
 use synapse_brain::{Layout, Shape};
 use synapse_core::frame::decode_strength;
 use synapse_core::{Area, FrameRole};
-use synapse_protocol::local::{Anatomy, Ask, LOOKS, ModelInfo, Moment, Readiness, Update};
+use synapse_protocol::local::{
+    Anatomy, Ask, Compare, LOOKS, ModelInfo, Moment, Origin, Readiness, Update,
+};
 
 /// Older tokens keep their words but lose their details, because each has up to half a megabyte.
 const DETAILED: usize = 700;
@@ -19,6 +21,7 @@ pub enum Request {
     Open(String),
     Setup(String),
     Ask(Ask),
+    Compare(Compare),
     /// Drop the open request.
     Stop,
     /// The model is set up, so start again with it.
@@ -31,6 +34,7 @@ enum Doing {
     Opening,
     SettingUp,
     Answering,
+    Comparing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +104,8 @@ pub struct Viewer {
     head: Option<usize>,
     unit: Option<usize>,
     pub draft: String,
+    /// The latest comparison, or why there is none.
+    origin: Option<Result<Origin, String>>,
 }
 
 impl Viewer {
@@ -128,6 +134,7 @@ impl Viewer {
             head: None,
             unit: None,
             draft: String::new(),
+            origin: None,
         }
     }
 
@@ -248,6 +255,25 @@ impl Viewer {
         })]
     }
 
+    /// Compares the model's weights with a known release.
+    pub fn compare(&mut self, against: Option<String>) -> Vec<Request> {
+        let Some(model) = self.chosen.clone().filter(|_| self.can_ask()) else {
+            return Vec::new();
+        };
+        self.doing = Doing::Comparing;
+        self.origin = None;
+        self.progress = Some(0.0);
+        vec![Request::Compare(Compare { model, against })]
+    }
+
+    pub fn comparing(&self) -> bool {
+        self.doing == Doing::Comparing
+    }
+
+    pub fn origin(&self) -> Option<&Result<Origin, String>> {
+        self.origin.as_ref()
+    }
+
     /// Forgets the conversation.
     pub fn start_over(&mut self) {
         if self.busy() {
@@ -301,6 +327,14 @@ impl Viewer {
                     status = format!("{status} {note}");
                 }
                 self.end(status);
+            }
+            Update::Origin(origin) => {
+                self.end("Compared. The result is further down.".into());
+                self.origin = Some(Ok(origin));
+            }
+            Update::Failed(reason) if self.comparing() => {
+                self.end("The comparison did not work.".into());
+                self.origin = Some(Err(reason));
             }
             Update::Failed(reason) => self.end(format!("That did not work: {reason}.")),
         }
@@ -645,6 +679,8 @@ mod tests {
                 base: [0.5; 7],
                 score: (24, 24),
                 newer: false,
+                system: None,
+                relatives: Vec::new(),
             },
             area: vec![Area::Code, Area::Places, Area::General],
             choosy: vec![1, 2, 3],
@@ -759,6 +795,23 @@ mod tests {
     }
 
     #[test]
+    fn a_comparison_ends_with_a_result_or_a_reason() {
+        let mut viewer = opened();
+        let asked = viewer.compare(Some("a".into()));
+        assert!(matches!(&asked[..], [Request::Compare(c)] if c.model == "b"));
+        // One thing at a time.
+        assert!(viewer.compare(None).is_empty() && viewer.ask("hi".into()).is_empty());
+        viewer.hear(Update::Progress(0.5));
+        viewer.hear(Update::Origin(Origin::default()));
+        assert!(viewer.can_ask() && viewer.origin().unwrap().is_ok());
+        viewer.compare(None);
+        assert!(viewer.origin().is_none());
+        viewer.hear(Update::Failed("offline".into()));
+        assert_eq!(viewer.origin(), Some(&Err("offline".into())));
+        assert!(viewer.can_ask());
+    }
+
+    #[test]
     fn every_control_works_with_nothing_to_show() {
         let mut viewer = Viewer::new(true, 1);
         assert!(viewer.list(Vec::new(), Some("x")).is_empty());
@@ -768,6 +821,7 @@ mod tests {
         viewer.step(-1);
         viewer.step(5);
         viewer.start_over();
+        assert!(viewer.compare(None).is_empty());
         viewer.select_unit(9);
         assert!(viewer.strongest(5).is_empty() && viewer.fires_on(9).is_empty());
         assert_eq!(viewer.attention(), (Vec::new(), 0.0));

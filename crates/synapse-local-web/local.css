@@ -30,3 +30,14 @@
 #course .name i { width: 10px; height: 10px; border-radius: 50%; }
 #course .mean { grid-column: 3; align-self: center; text-align: right; }
 #unsaid { margin-top: 12px; }
+
+/* Alterations */
+#altered .play { margin-top: 12px; }
+#altered h3 { margin-top: 20px; }
+#origin { display: grid; gap: 8px; margin-top: 14px; }
+#origin:empty { display: none; }
+.found { font-weight: 500; }
+.apart { display: flex; align-items: end; gap: 2px; height: 72px; max-width: 640px; border-bottom: 1px solid var(--line); }
+.apart span { flex: 1; height: 100%; display: flex; align-items: end; }
+.apart b { width: 100%; min-height: 1px; background: var(--soft); border-radius: 1px 1px 0 0; }
+blockquote { margin: 8px 0 0; padding: 10px 14px; max-width: 68ch; background: var(--up); border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }

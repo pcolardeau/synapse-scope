@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use synapse_protocol::local::{self, Ask, ModelInfo, Readiness, Update};
+use synapse_protocol::local::{self, Ask, Compare, ModelInfo, Readiness, Update};
 
 use crate::chat::{Session, anatomy};
 use crate::lesson;
@@ -89,6 +89,9 @@ impl Server {
                 let result = match path {
                     "/api/open" => self.open(&serde_json::from_slice(&request.body)?, &mut tell),
                     "/api/setup" => self.setup(&serde_json::from_slice(&request.body)?, &mut tell),
+                    "/api/origin" => {
+                        self.origin(&serde_json::from_slice(&request.body)?, &mut tell)
+                    }
                     "/api/ask" => self.ask(&serde_json::from_slice(&request.body)?, &mut tell),
                     _ => bail!("no such address"),
                 };
@@ -205,8 +208,8 @@ impl Server {
         let tag = tag.with_context(|| format!("Ollama has no model called {}", choice.model))?;
         let known = self.shelf.load(&tag.digest);
         let lesson = known.with_context(|| format!("{} is not set up", choice.model))?;
-        let file = self.ollama.card(&choice.model)?.file;
-        tell(anatomy(&choice.model, &lesson, &file))?;
+        let card = self.ollama.card(&choice.model)?;
+        tell(anatomy(&choice.model, &lesson, &card))?;
         if session.as_ref().is_none_or(|s| s.name != choice.model) {
             *session = None; // frees the memory first
             tell(Update::Status(format!("Loading {}…", choice.model)))?;
@@ -214,6 +217,20 @@ impl Server {
             *session = Some(Session::new(choice.model.clone(), replay, lesson)?);
         }
         tell(Update::Ready)
+    }
+
+    /// Compares a model's weights with a known release. It needs no loaded model.
+    fn origin(&self, ask: &Compare, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {
+        tell(Update::Status("Comparing the weights…".into()))?;
+        let own = self.ollama.card(&ask.model)?.file;
+        let origin = self.shelf.origin(
+            &*self.llama()?,
+            &ask.model,
+            Some(own),
+            ask.against.as_deref(),
+            &mut |part| tell(Update::Progress(part)),
+        )?;
+        tell(Update::Origin(origin))
     }
 
     fn ask(&self, ask: &Ask, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {

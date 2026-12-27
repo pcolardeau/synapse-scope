@@ -8,7 +8,8 @@ use synapse_core::FrameRole;
 use synapse_core::frame::{USUAL_HEAD, encode_activation};
 use synapse_protocol::local::{Anatomy, Moment, Update};
 
-use crate::ollama::{Ollama, Said, Wish};
+use crate::ollama::{Card, Ollama, Said, Wish};
+use crate::origin::relatives;
 use crate::replay::{CONTEXT, Replay};
 use crate::shelf::Lesson;
 
@@ -305,8 +306,7 @@ impl Session {
 }
 
 /// What the page needs to know about a model before it says anything.
-/// `file` is the checksum of the weights that Ollama uses.
-pub fn anatomy(name: &str, lesson: &Lesson, file: &str) -> Update {
+pub fn anatomy(name: &str, lesson: &Lesson, card: &Card) -> Update {
     let body = &lesson.about.body;
     Update::Anatomy {
         anatomy: Anatomy {
@@ -318,7 +318,9 @@ pub fn anatomy(name: &str, lesson: &Lesson, file: &str) -> Update {
             attends: body.attends.clone(),
             base: lesson.about.base,
             score: lesson.about.score,
-            newer: lesson.about.file != file,
+            newer: lesson.about.file != card.file,
+            system: card.system.clone(),
+            relatives: relatives(name, &card.build),
         },
         area: lesson.area.clone(),
         choosy: lesson.choosy.clone(),

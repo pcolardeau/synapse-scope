@@ -772,7 +772,7 @@ pub fn WhatIsReal(anatomy: Arc<Anatomy>) -> impl IntoView {
                 )}
             </p>
             <p class="soft">
-                "Everything stays on this computer. Only setting up a model uses the internet, to download its weights."
+                "Everything stays on this computer. The internet is only used to download a model's weights when you set it up, and to read samples of published weights when you compare it."
             </p>
         </section>
     }

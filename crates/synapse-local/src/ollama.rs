@@ -40,6 +40,10 @@ pub struct Card {
     /// It thinks before it answers, unless told not to.
     pub thinks: bool,
     pub chats: bool,
+    /// Instructions that the maker packed with it. Ollama puts them before every chat.
+    pub system: Option<String>,
+    /// How it is built: the design, the number of layers, and their width.
+    pub build: (String, u64, u64),
 }
 
 /// A token that Ollama wrote.
@@ -136,7 +140,17 @@ impl Ollama {
             let list = reply["capabilities"].as_array();
             list.is_some_and(|l| l.iter().any(|c| c == what))
         };
+        let about = &reply["model_info"];
+        let design = about["general.architecture"].as_str().unwrap_or_default();
+        let number = |what| about[format!("{design}.{what}")].as_u64().unwrap_or(0);
+        let system = reply["system"].as_str().map(str::trim);
         Ok(Card {
+            system: system.filter(|s| !s.is_empty()).map(String::from),
+            build: (
+                design.into(),
+                number("block_count"),
+                number("embedding_length"),
+            ),
             file: file
                 .context("Ollama did not say which file it uses")?
                 .into(),

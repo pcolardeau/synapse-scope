@@ -9,10 +9,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use synapse_core::Area;
+use synapse_protocol::local::{Finding, Origin};
 
 use crate::chat::Style;
-use crate::llama::RELEASE;
+use crate::gguf::{Place, Weights};
+use crate::llama::{Llama, RELEASE};
 use crate::ollama::agent;
+use crate::origin;
 use crate::replay::Body;
 
 const ENGINE_SHA256: &str = "3e924e1cdf2bbcd260e8e3083f9f16cffe32e405c8a1c4cbbb6e6231cf2df139";
@@ -92,9 +95,50 @@ impl Shelf {
         if to.exists() {
             return Ok(());
         }
-        let (name, _) = library_name(model)?;
-        let url = format!("https://registry.ollama.ai/v2/{name}/blobs/sha256:{file}");
-        fetch(&url, &to, file, progress)
+        fetch(&Published::find(model)?.weights(file), &to, file, progress)
+    }
+
+    /// The weights with this checksum: the copy here, or the published one.
+    fn open_weights(&self, model: &str, file: &str) -> Result<Weights> {
+        let here = self.weights(file);
+        if here.exists() {
+            return Weights::open(Place::here(&here));
+        }
+        let url = Published::find(model)?.weights(file);
+        let place = Place::there(&url).with_context(|| {
+            format!("the weights of {model} could not be read from the library, so they cannot be compared")
+        })?;
+        Weights::open(place)
+    }
+
+    /// Compares a model with a published one: `against`, or else what is listed under its own name.
+    /// `own` is the checksum that Ollama gives for its weights.
+    pub fn origin(
+        &self,
+        llama: &Llama,
+        model: &str,
+        own: Option<String>,
+        against: Option<&str>,
+        progress: Progress,
+    ) -> Result<Origin> {
+        let name = against.unwrap_or(model);
+        let known = latest_weights(name)?;
+        let own = own.map_or_else(|| latest_weights(model), Ok)?;
+        if own == known {
+            return Ok(Origin {
+                against: name.into(),
+                finding: Finding::Exact,
+                ..Origin::default()
+            });
+        }
+        let known = self.open_weights(name, &known)?;
+        origin::compare(
+            llama,
+            &self.open_weights(model, &own)?,
+            &known,
+            name,
+            progress,
+        )
     }
 
     pub fn load(&self, digest: &str) -> Result<Lesson> {
@@ -111,21 +155,43 @@ impl Shelf {
     }
 }
 
-/// How a model is found in Ollama's library: its name and its version.
-fn library_name(model: &str) -> Result<(String, String)> {
-    let (name, version) = model.rsplit_once(':').unwrap_or((model, "latest"));
-    let parts: Vec<&str> = name.split('/').collect();
-    match parts.as_slice() {
-        [name] => Ok((format!("library/{name}"), version.into())),
-        [owner, name] if !owner.contains('.') => Ok((format!("{owner}/{name}"), version.into())),
-        _ => bail!("{model} is not from Ollama's own library, so its weights cannot be fetched"),
+/// Where a model is published.
+#[derive(Debug, PartialEq)]
+struct Published {
+    /// Everything before the checksum or the version.
+    address: String,
+    version: String,
+}
+
+impl Published {
+    fn find(model: &str) -> Result<Self> {
+        let (name, version) = model.rsplit_once(':').unwrap_or((model, "latest"));
+        let parts: Vec<&str> = name.split('/').collect();
+        let address = match parts.as_slice() {
+            ["hf.co" | "huggingface.co", owner, name] => {
+                format!("https://hf.co/v2/{owner}/{name}")
+            }
+            [name] => format!("https://registry.ollama.ai/v2/library/{name}"),
+            [owner, name] if !owner.contains('.') => {
+                format!("https://registry.ollama.ai/v2/{owner}/{name}")
+            }
+            _ => bail!("{model} is neither from Ollama's library nor from Hugging Face"),
+        };
+        Ok(Self {
+            address,
+            version: version.into(),
+        })
+    }
+
+    fn weights(&self, file: &str) -> String {
+        format!("{}/blobs/sha256:{file}", self.address)
     }
 }
 
-/// The checksum of the weights that Ollama's library has for this model today.
+/// The checksum of the weights that are published under this name today.
 pub fn latest_weights(model: &str) -> Result<String> {
-    let (name, version) = library_name(model)?;
-    let url = format!("https://registry.ollama.ai/v2/{name}/manifests/{version}");
+    let published = Published::find(model)?;
+    let url = format!("{}/manifests/{}", published.address, published.version);
     let reply = agent()
         .get(&url)
         .header(
@@ -133,11 +199,13 @@ pub fn latest_weights(model: &str) -> Result<String> {
             "application/vnd.docker.distribution.manifest.v2+json",
         )
         .call()
-        .context("could not reach Ollama's library")?;
-    ensure!(
-        reply.status().is_success(),
-        "{model} is not in Ollama's library"
-    );
+        .context("could not reach the library")?;
+    match reply.status().as_u16() {
+        200 => {}
+        401 | 403 | 404 => bail!("{model} is not published under that name"),
+        429 => bail!("the library is busy. Try again in a few minutes"),
+        status => bail!("the library answered {status}"),
+    }
     let reply: Value = serde_json::from_reader(reply.into_body().into_reader())?;
     let layers = reply["layers"].as_array();
     let model_layer = layers.and_then(|l| {
@@ -145,7 +213,7 @@ pub fn latest_weights(model: &str) -> Result<String> {
             .find(|l| l["mediaType"] == "application/vnd.ollama.image.model")
     });
     let digest = model_layer.and_then(|l| l["digest"].as_str()?.strip_prefix("sha256:"));
-    Ok(digest.context("Ollama's library lists no weights")?.into())
+    Ok(digest.context("the library lists no weights")?.into())
 }
 
 /// Downloads a file, carrying on where an earlier try stopped, and checks it.
@@ -287,11 +355,16 @@ mod tests {
 
     #[test]
     fn names_are_looked_up_in_the_right_place() {
-        let name = |model| library_name(model).ok();
-        let found = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
-        assert_eq!(name("llama3.1:8b"), found("library/llama3.1", "8b"));
-        assert_eq!(name("mistral"), found("library/mistral", "latest"));
-        assert_eq!(name("someone/model:x"), found("someone/model", "x"));
-        assert_eq!(name("hf.co/someone/model:x"), None);
+        let find = |model| {
+            let found = Published::find(model).ok()?;
+            Some(format!("{} {}", found.address, found.version))
+        };
+        let ollama = |rest: &str| Some(format!("https://registry.ollama.ai/v2/{rest}"));
+        assert_eq!(find("llama3.1:8b"), ollama("library/llama3.1 8b"));
+        assert_eq!(find("mistral"), ollama("library/mistral latest"));
+        assert_eq!(find("someone/model:x"), ollama("someone/model x"));
+        let other = Some("https://hf.co/v2/someone/model x".into());
+        assert_eq!(find("hf.co/someone/model:x"), other);
+        assert_eq!(find("example.com/someone/model:x"), None);
     }
 }

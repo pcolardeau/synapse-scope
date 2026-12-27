@@ -1,6 +1,7 @@
 //! The page for your own models: Ollama writes, and a replay of the same words shows what fired.
 
 mod client;
+mod origin;
 mod panels;
 mod viewer;
 
@@ -15,6 +16,7 @@ use synapse_core::frame::{USUAL_HEAD, decode_strength};
 use synapse_protocol::local::{Readiness, Unit};
 
 use client::Scope;
+use origin::Altered;
 use panels::{
     Agreement, Areas, Composer, Conversation, Heads, NextWord, TheResponse, Transport, Units,
     WhatIsReal,
@@ -254,6 +256,7 @@ fn App() -> impl IntoView {
                 </div>
                 <Agreement scope newer=anatomy.newer/>
                 </div>
+                <Altered scope anatomy=anatomy.clone()/>
                 <WhatIsReal anatomy/>
             })}
         </main>

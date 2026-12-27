@@ -53,6 +53,22 @@ struct ModelParams {
 /// Its place in [`ModelParams::flags`].
 const USE_EXTRA_BUFFERS: usize = 2;
 
+/// `ggml_type_traits`
+#[repr(C)]
+struct Kind {
+    name: *const c_char,
+    block: i64,
+    interleave: i64,
+    /// Bytes in a block.
+    size: usize,
+    packed: bool,
+    to_numbers: Option<unsafe extern "C" fn(*const c_void, *mut f32, i64)>,
+    from_numbers: *const c_void,
+}
+
+/// `GGML_TYPE_COUNT`
+const KINDS: i32 = 144;
+
 type Watch = unsafe extern "C" fn(*const RawTensor, bool, *mut c_void) -> bool;
 
 /// `llama_context_params`
@@ -129,6 +145,7 @@ functions! {
     base {
         ggml_backend_tensor_get(*const RawTensor, *mut c_void, usize, usize);
         ggml_nbytes(*const RawTensor) -> usize;
+        ggml_get_type_traits(i32) -> *const Kind;
     }
     backends {
         ggml_backend_load_all_from_path(*const c_char);
@@ -228,6 +245,66 @@ impl Llama {
             call,
             _libraries: [base, backends, llama],
         })
+    }
+}
+
+// SAFETY: the functions used through a shared reference only read tables that never change after
+// `load`, or make objects of their own.
+unsafe impl Sync for Llama {}
+// SAFETY: as above.
+unsafe impl Send for Llama {}
+
+/// Stored numbers.
+impl Llama {
+    fn kind(&self, kind: i32) -> Result<&Kind> {
+        ensure!(
+            (0..KINDS).contains(&kind),
+            "an unknown way to store numbers"
+        );
+        // SAFETY: the kind is in the table, which lasts as long as the library.
+        let found = unsafe { (self.call.ggml_get_type_traits)(kind).as_ref() };
+        found
+            .filter(|k| k.block > 0 && k.size > 0)
+            .context("an unknown way to store numbers")
+    }
+
+    /// The bytes that this many numbers take.
+    pub fn row_size(&self, kind: i32, count: u64) -> Result<u64> {
+        let kind = self.kind(kind)?;
+        let block = u64::try_from(kind.block)?;
+        ensure!(count.is_multiple_of(block), "a damaged file");
+        Ok(count / block * kind.size as u64)
+    }
+
+    /// Unpacks stored numbers.
+    pub fn numbers(&self, kind: i32, bytes: &[u8], count: usize) -> Result<Vec<f32>> {
+        ensure!(
+            self.row_size(kind, count as u64)? == bytes.len() as u64,
+            "a damaged file"
+        );
+        if kind == FLOAT {
+            let (words, _) = bytes.as_chunks::<4>();
+            return Ok(words.iter().map(|&w| f32::from_le_bytes(w)).collect());
+        }
+        let unpack = self.kind(kind)?.to_numbers;
+        let unpack = unpack.context("a way to store numbers that cannot be unpacked")?;
+        // The library reads these as larger units, which have to be in line.
+        let mut lined = vec![0u64; bytes.len().div_ceil(8)];
+        let mut numbers = vec![0f32; count];
+        // SAFETY: both lists are as long as the library expects, checked above, and in line.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                lined.as_mut_ptr().cast::<u8>(),
+                bytes.len(),
+            );
+            unpack(
+                lined.as_ptr().cast(),
+                numbers.as_mut_ptr(),
+                i64::try_from(count)?,
+            );
+        }
+        Ok(numbers)
     }
 }
 

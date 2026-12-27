@@ -53,6 +53,52 @@ pub struct Anatomy {
     /// The replay uses a newer copy of the weights than Ollama does, because Ollama's is in a form
     /// that it cannot read.
     pub newer: bool,
+    /// Instructions that the maker packed with the model.
+    pub system: Option<String>,
+    /// Well-known models that are built the same way.
+    pub relatives: Vec<String>,
+}
+
+/// How a model's weights compare with those of a known release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Finding {
+    /// It is the published file itself.
+    Exact,
+    /// Every sampled number is the same.
+    Same,
+    /// No further apart than storing the same weights in another way.
+    Repackaged,
+    /// A few blocks are further apart than that.
+    FewChanged,
+    /// Many are.
+    Changed,
+    /// Most layers were changed along one and the same direction. That is how refusals are removed
+    /// from a model.
+    OneDirection,
+    /// It is built differently, or has nothing in common with the other.
+    #[default]
+    Unrelated,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Origin {
+    /// What it was compared with.
+    pub against: String,
+    pub finding: Finding,
+    /// Blocks of weights that both have.
+    pub shared: u32,
+    pub identical: u32,
+    /// Blocks further apart than rounding explains.
+    pub changed: u32,
+    /// How far apart each layer is, as a share of the size of its weights.
+    pub layers: Vec<f32>,
+    /// How many of the searched blocks were changed along the shared direction, and of how many.
+    pub direction: Option<(u32, u32)>,
+    /// Blocks that only this model has, and that only the other has.
+    pub extra: u32,
+    pub missing: u32,
+    /// Other things that differ, in words.
+    pub settings: Vec<String>,
 }
 
 /// One token as read by the replay.
@@ -108,6 +154,7 @@ pub enum Update {
         /// Ollama stopped at the limit, not because the reply was complete.
         cut: bool,
     },
+    Origin(Origin),
     /// The model is set up, or loaded.
     Ready,
     Failed(String),
@@ -119,6 +166,13 @@ pub struct Ask {
     /// A new number starts a new chat.
     pub chat: u32,
     pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Compare {
+    pub model: String,
+    /// Without it, the release under the model's own name.
+    pub against: Option<String>,
 }
 
 /// An update as bytes: two lengths, then JSON, then the large lists.
@@ -244,6 +298,8 @@ mod tests {
                     base: [0.5; 7],
                     score: (23, 24),
                     newer: false,
+                    system: Some("Be kind.".into()),
+                    relatives: vec!["b:1b".into()],
                 },
                 area: vec![Area::Code, Area::General],
                 choosy: vec![200, 3],

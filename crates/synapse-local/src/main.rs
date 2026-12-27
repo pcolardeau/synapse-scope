@@ -1,9 +1,11 @@
 //! Shows what happens inside the models that Ollama runs on this computer.
 
 mod chat;
+mod gguf;
 mod lesson;
 mod llama;
 mod ollama;
+mod origin;
 mod replay;
 mod server;
 mod shelf;
@@ -50,6 +52,13 @@ struct Args {
 enum Task {
     /// Get a model's weights and learn its areas. The page can do this too.
     Setup { models: Vec<String> },
+    /// Compare a model's weights with a release that people know. Reads a sample of them from the
+    /// library, or all of a file on this computer.
+    Origin {
+        model: String,
+        /// The model to compare with. Without it, what Ollama's library lists under the same name.
+        against: Option<String>,
+    },
     /// Chat without the page, and compare Ollama's probabilities with the replay's.
     Check { models: Vec<String> },
 }
@@ -62,6 +71,14 @@ fn main() -> Result<()> {
         for model in models {
             check(&shelf, &ollama, &model)?;
         }
+        return Ok(());
+    }
+    if let Some(Task::Origin { model, against }) = args.task {
+        shelf.fetch_engine(&mut |_| Ok(()))?;
+        let llama = Llama::load(&shelf.engine())?;
+        let own = ollama.card(&model).ok().map(|card| card.file);
+        let origin = shelf.origin(&llama, &model, own, against.as_deref(), &mut |_| Ok(()))?;
+        println!("{model}: {origin:?}");
         return Ok(());
     }
     if let Some(Task::Setup { models }) = args.task {
