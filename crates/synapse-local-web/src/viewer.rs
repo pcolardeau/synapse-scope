@@ -6,8 +6,8 @@ use synapse_brain::{Layout, Shape};
 use synapse_core::frame::decode_strength;
 use synapse_core::{Area, FrameRole};
 use synapse_protocol::local::{
-    Again, Anatomy, Ask, Certainty, Compare, GuardAsk, GuardInfo, LOOKS, ModelInfo, Moment, Origin,
-    Readiness, Swap, Swapped, Update,
+    Again, Anatomy, Ask, Certainty, Compare, GuardAsk, GuardInfo, LOOKS, Lens, ModelInfo, Moment,
+    Origin, Readiness, Swap, Swapped, Through, Update,
 };
 
 /// A question asked without, and then with, the maker's packed instructions: how strongly each
@@ -30,6 +30,7 @@ pub enum Request {
     Guard(GuardAsk),
     Rethink(Again),
     Swap(Swapped),
+    Through(Through),
     /// Drop the open request.
     Stop,
     /// The model is set up, so start again with it.
@@ -46,6 +47,7 @@ enum Doing {
     Guarding,
     Rethinking,
     Swapping,
+    Looking,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +121,8 @@ pub struct Viewer {
     origin: Option<Result<Origin, String>>,
     /// How well the refusal probe works, once one has been learned.
     guard: Option<GuardInfo>,
+    /// The answer forming layer by layer, for one word.
+    lens: Option<Lens>,
     /// What came of asking one question with a detail swapped.
     swap: Option<Swap>,
     /// What came of asking one question several times over.
@@ -158,6 +162,7 @@ impl Viewer {
             guard_source: None,
             certainty: None,
             swap: None,
+            lens: None,
         }
     }
 
@@ -295,6 +300,27 @@ impl Viewer {
 
     pub fn origin(&self) -> Option<&Result<Origin, String>> {
         self.origin.as_ref()
+    }
+
+    /// Looks at the word now shown through every layer.
+    pub fn look_through(&mut self) -> Vec<Request> {
+        let model = self.chosen.clone().filter(|_| self.can_ask());
+        let at = self.moment().map(|moment| moment.position);
+        let (Some(model), Some(at)) = (model, at) else {
+            return Vec::new();
+        };
+        self.doing = Doing::Looking;
+        self.progress = Some(0.0);
+        self.lens = None;
+        vec![Request::Through(Through { model, at })]
+    }
+
+    pub fn looking(&self) -> bool {
+        self.doing == Doing::Looking
+    }
+
+    pub fn lens(&self) -> Option<&Lens> {
+        self.lens.as_ref()
     }
 
     /// Asks one question twice over, with one detail swapped.
@@ -445,6 +471,10 @@ impl Viewer {
                     status = format!("{status} {note}");
                 }
                 self.end(status);
+            }
+            Update::Lens(found) => {
+                self.end("Read it through every layer.".into());
+                self.lens = Some(found);
             }
             Update::Swap(found) => {
                 self.end("Asked it both ways.".into());

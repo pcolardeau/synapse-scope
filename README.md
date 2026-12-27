@@ -40,6 +40,27 @@ Both say how likely each token was, and the page shows the two numbers side by s
 
 A graphics card and a processor round differently, and that alone moved `qwen3-coder` by 2.4 points on average. In a later chat, a single token of it differed by 33. Trust single tokens less on that model.
 
+### Layer by layer
+
+The stream running through a model stays in one space from end to end, so the model's own final norm and output matrix can be applied to it at *any* depth, not only at the end. Doing that for every layer shows an answer taking shape, word by word, in the model's own vocabulary. Nothing here is drawn or inferred: it is the real output matrix, read out of the model's own file, applied to the real stream.
+
+Reading `llama3.1:8b` up to "The capital city of France is", the word Paris appears at layer 20 and settles by 25:
+
+| Layer | Likeliest | Chance |
+|---|---|---|
+| 19 | " located" | under 1% |
+| 20 | " Paris" | 4% |
+| 22 | " Paris" | 43% |
+| 25 | " Paris" | **97%** |
+| 29 | " Paris" | 52% |
+| 32 | " Paris" | 18% |
+
+The fall after layer 25 is not a mistake. The sentence can also go on "is a city of…", so the model partly backs away from committing as it nears the end.
+
+**It checks itself.** Read through the last layer, this must give the same word, at the same chance, as the model's own answer. Across the four models tested it gave the same word every time, with these gaps: `llama3.1:8b` 0.6 points, `qwen3.5:9b` 0.7, `ornith:35b` 1.2, `qwen3-coder:30b` 3.2. If it ever disagrees, the page says so and tells you not to trust the rows.
+
+It is a lens, not a transcript. Early layers are read through a head trained on the last one, so it shows what a layer would *mean* if the model stopped there, which is not the same as what that layer is doing.
+
 ### Has this model been altered?
 
 A model you downloaded is a file, and files can be changed. This compares the weights in front of you with a published release, reading a random sample of every block, about 40 MB, straight from the library the model came from. It reports one of:
@@ -117,6 +138,8 @@ dist-local/synapse-local origin llama3.1:8b      # compare its weights with the 
 dist-local/synapse-local guard llama3.1:8b       # learn what its refusals look like, and score it
 dist-local/synapse-local certainty llama3.1:8b "how many bridges are in Hamburg?"
 dist-local/synapse-local swap llama3.1:8b "a reference for {}" Michael Aisha
+dist-local/synapse-local lens llama3.1:8b "The capital city of France is"
+dist-local/synapse-local names llama3.1:8b    # every result the engine exposes, with its shape
 dist-local/synapse-local                         # open the page
 ```
 
@@ -153,7 +176,7 @@ For both versions:
 
 - The weights are fixed. What varies from token to token is the **activations**, and those are what the page shows.
 - Brightness is a neuron's strength compared with its own usual level. **It is not importance.**
-- The brain shape is drawn. A language model has no physical layout.
+- The brain shape is drawn. A language model has no physical layout. **Layer by layer** is the exception: it is computed from the model's own output matrix, and nothing about it is drawn.
 - The areas come from running 60 chats on six topics and filing each neuron under the topic it responded to most. In 24 further chats, the matching area lit up most every time, in the browser's model and in the four others tested. Neurons without a clear favorite are called General.
 - Findings about single neurons do not carry over to other models.
 

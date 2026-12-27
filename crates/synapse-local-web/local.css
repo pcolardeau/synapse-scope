@@ -66,3 +66,17 @@ blockquote { margin: 8px 0 0; padding: 10px 14px; max-width: 68ch; background: v
 .claim.changed { border-left-color: #e24d8b; }
 .claim.changed .verdict { color: #e24d8b; }
 .claim .taste { border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; }
+
+/* Layer by layer */
+#steps { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 3px; }
+.step { display: grid; grid-template-columns: 34px 90px 1fr; align-items: center; gap: 10px; font-size: 13px; }
+.step .depth { color: var(--soft); text-align: right; font-variant-numeric: tabular-nums; }
+.step .bar { background: var(--up); border-radius: 3px; height: 10px; overflow: hidden; }
+.step .bar b { display: block; height: 100%; background: #4da3e2; }
+.guesses { display: flex; gap: 10px; flex-wrap: nowrap; overflow: hidden; }
+.guess { display: inline-flex; gap: 5px; align-items: baseline; color: var(--soft); white-space: pre; }
+.guess b { font-weight: 400; }
+.guess.strong { color: var(--ink); }
+.guess.strong b { font-weight: 600; }
+.guess i { font-style: normal; font-size: 11px; opacity: 0.6; }
+#lenscheck { margin-top: 12px; }

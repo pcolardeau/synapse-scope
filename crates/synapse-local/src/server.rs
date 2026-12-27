@@ -8,12 +8,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use synapse_protocol::local::{
-    self, Again, Ask, Compare, GuardAsk, GuardInfo, ModelInfo, Readiness, Swapped, Update,
+    self, Again, Ask, Compare, GuardAsk, GuardInfo, LIKELIEST, ModelInfo, Readiness, Swapped,
+    Through, Update,
 };
 
 use crate::certainty;
 use crate::chat::{Session, anatomy};
 use crate::guard;
+use crate::lens;
 use crate::lesson;
 use crate::llama::Llama;
 use crate::ollama::{Ollama, Tag};
@@ -96,6 +98,7 @@ impl Server {
                     "/api/setup" => self.setup(&serde_json::from_slice(&request.body)?, &mut tell),
                     "/api/guard" => self.guard(&serde_json::from_slice(&request.body)?, &mut tell),
                     "/api/swap" => self.swap(&serde_json::from_slice(&request.body)?, &mut tell),
+                    "/api/lens" => self.lens(&serde_json::from_slice(&request.body)?, &mut tell),
                     "/api/certainty" => {
                         self.certainty(&serde_json::from_slice(&request.body)?, &mut tell)
                     }
@@ -231,6 +234,45 @@ impl Server {
             *session = Some(fresh);
         }
         tell(Update::Ready)
+    }
+
+    /// Shows what each layer would have said for one word of the chat.
+    fn lens(&self, through: &Through, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {
+        let llama = self.llama()?;
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = session.as_mut().context("no model is loaded")?;
+        tell(Update::Status("Reading that word again…".into()))?;
+        let file = {
+            let (_, lesson, _) = session.parts();
+            self.shelf.weights(&lesson.about.file)
+        };
+        let lens = lens::Lens::open(&llama, &file)?;
+        let (streams, wanted, chance) = session.through(through.at as usize)?;
+        tell(Update::Progress(0.5))?;
+        let steps = lens.look(&llama, &streams, LIKELIEST, wanted)?;
+        let steps = steps
+            .into_iter()
+            .map(|step| local::Step {
+                best: (step.best.into_iter())
+                    .map(|(token, chance)| (session.word(token), chance))
+                    .collect(),
+                // A word that is nowhere in the list is reported as nowhere, not as last.
+                wanted: match step.wanted.0 {
+                    u32::MAX => (0, 0.0),
+                    rank => (rank, step.wanted.1),
+                },
+            })
+            .collect::<Vec<_>>();
+        let ours = steps.last().map_or(0.0, |step| step.wanted.1);
+        let top = steps.last().and_then(|step| step.best.first().cloned());
+        let agrees = top.is_some_and(|(word, _)| word == session.word(wanted));
+        tell(Update::Lens(local::Lens {
+            word: session.word(wanted),
+            steps,
+            chance,
+            agrees,
+            apart: (ours - chance).abs(),
+        }))
     }
 
     /// Asks one question twice over, with one detail swapped.

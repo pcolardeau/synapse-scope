@@ -77,6 +77,29 @@ pub struct Claim {
     pub opinion: f32,
 }
 
+/// What one layer would have said, if the model had stopped there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    /// The likeliest words, best first, with their chances.
+    pub best: Vec<(String, f32)>,
+    /// Where the word actually written came, and the chance it was given here. A place of 0 means
+    /// it was nowhere in the list.
+    pub wanted: (u32, f32),
+}
+
+/// The model's own answer forming, layer by layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lens {
+    /// The word this is about, as written.
+    pub word: String,
+    pub steps: Vec<Step>,
+    /// What the model itself gave this word at the end, so the lens can be checked against it.
+    pub chance: f32,
+    /// Whether the last layer agrees with the model, and by how much it is off.
+    pub agrees: bool,
+    pub apart: f32,
+}
+
 /// What came of asking one question with a detail swapped.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Swap {
@@ -97,6 +120,14 @@ pub struct Swap {
 }
 
 /// A question to ask with one detail swapped.
+/// Which word of the reply to look through the layers at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Through {
+    pub model: String,
+    /// The token's place in the chat.
+    pub at: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Swapped {
     pub model: String,
@@ -199,6 +230,8 @@ pub struct Moment {
 
 /// How many positions are kept for each head.
 pub const LOOKS: usize = 8;
+/// How many words each layer of the lens offers.
+pub const LIKELIEST: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Update {
@@ -224,6 +257,8 @@ pub enum Update {
         cut: bool,
     },
     Origin(Origin),
+    /// What each layer would have said for one word.
+    Lens(Lens),
     /// The same question, with one detail swapped.
     Swap(Swap),
     /// The same question, asked several times over.

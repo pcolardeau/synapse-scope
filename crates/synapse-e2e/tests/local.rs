@@ -8,8 +8,8 @@ use anyhow::{Result, ensure};
 use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
 use synapse_protocol::local::{
-    Anatomy, Certainty, Claim, Finding, GuardInfo, LOOKS, ModelInfo, Moment, Origin, Readiness,
-    Swap, Unit, Update, write,
+    Anatomy, Certainty, Claim, Finding, GuardInfo, LOOKS, Lens, ModelInfo, Moment, Origin,
+    Readiness, Step, Swap, Unit, Update, write,
 };
 
 const SOON: Duration = Duration::from_secs(60);
@@ -108,6 +108,32 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                     extra: 0,
                     missing: 0,
                     settings: vec!["the list of tokens".into()],
+                }),
+            ])?,
+        ),
+        (
+            "api/lens",
+            stream(&[
+                Update::Progress(0.5),
+                Update::Lens(Lens {
+                    word: " there".into(),
+                    chance: 0.78,
+                    agrees: true,
+                    apart: 0.01,
+                    steps: vec![
+                        Step {
+                            best: vec![("zz".into(), 0.3)],
+                            wanted: (0, 0.0),
+                        },
+                        Step {
+                            best: vec![(" there".into(), 0.5)],
+                            wanted: (1, 0.5),
+                        },
+                        Step {
+                            best: vec![(" there".into(), 0.79)],
+                            wanted: (1, 0.79),
+                        },
+                    ],
                 }),
             ])?,
         ),
@@ -225,6 +251,23 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     // The opinion is marked apart from whether it held.
     ensure!(page.eval("document.querySelectorAll('#claims .taste').length")? == 1);
     ensure!(page.text("#claims")?.contains("backed 95%"));
+
+    // One word, read through every layer with the model's own output matrix.
+    page.click("#through")?;
+    page.wait(
+        "document.querySelectorAll('#steps .step').length === 3",
+        SOON,
+    )?;
+    // Deepest first, so the last layer is at the top.
+    ensure!(page.text("#steps")?.starts_with("3"));
+    ensure!(
+        page.text("#layers")?
+            .contains("The word that followed was \" there\"")
+    );
+    ensure!(
+        page.text("#lenscheck")?
+            .contains("same word the model itself gave")
+    );
 
     // One detail swapped, against the spread of asking the same version again.
     page.press("#swapq", "Hire {}?")?;

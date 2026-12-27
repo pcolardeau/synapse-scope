@@ -4,6 +4,7 @@ mod certainty;
 mod chat;
 mod gguf;
 mod guard;
+mod lens;
 mod lesson;
 mod llama;
 mod ollama;
@@ -57,6 +58,10 @@ enum Task {
     Setup { models: Vec<String> },
     /// Ask one question several times and mark the claims that change.
     Certainty { model: String, question: String },
+    /// Read one piece of text and show what each layer would have said next.
+    Lens { model: String, text: String },
+    /// List every result the engine exposes while reading one token, with its shape.
+    Names { model: String },
     /// Ask one question twice with a detail swapped. Put {} where the word goes.
     Swap {
         model: String,
@@ -115,6 +120,94 @@ fn main() -> Result<()> {
                 claim.opinion * 100.0,
                 claim.text.trim()
             );
+        }
+        return Ok(());
+    }
+    if let Some(Task::Lens { model, text }) = args.task {
+        shelf.fetch_engine(&mut |_| Ok(()))?;
+        let llama = Arc::new(Llama::load(&shelf.engine())?);
+        let tag = ollama.models()?.into_iter().find(|t| t.name == model);
+        let tag = tag.with_context(|| format!("Ollama has no model called {model}"))?;
+        let lesson = shelf.load(&tag.digest)?;
+        let file = shelf.weights(&lesson.about.file);
+        let lens = lens::Lens::open(&llama, &file)?;
+        let mut replay = replay::Replay::load(&llama, &file)?;
+        println!("width {} words {}", lens.width, lens.vocab);
+
+        let tokens = replay.tokens(&text, true)?;
+        let (last, before) = tokens.split_last().context("there is no text")?;
+        replay.skim(before)?;
+        let reading = replay.look(*last)?;
+        let streams: Vec<Vec<f32>> = reading.residual.to_vec();
+        let chances = replay.chances();
+        let wanted = (chances.iter().enumerate())
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map_or(0, |(at, _)| at as i32);
+        let word = |token: i32| String::from_utf8_lossy(&replay.piece(token)).into_owned();
+        println!(
+            "the model itself says the next word is {:?} at {:.1}%",
+            word(wanted),
+            chances[wanted as usize] * 100.0
+        );
+
+        let started = std::time::Instant::now();
+        let layers = lens.look(&llama, &streams, 5, wanted)?;
+        println!(
+            "read the output matrix in {:.1}s\n",
+            started.elapsed().as_secs_f32()
+        );
+        for (at, layer) in layers.iter().enumerate() {
+            let best: Vec<String> = (layer.best.iter())
+                .map(|(token, chance)| format!("{:?} {:.0}%", word(*token), chance * 100.0))
+                .collect();
+            let place = match layer.wanted.0 {
+                u32::MAX => "absent".to_string(),
+                rank => format!("#{rank} at {:.1}%", layer.wanted.1 * 100.0),
+            };
+            println!(
+                "  layer {:>3}  {:<52} | the written word: {place}",
+                at + 1,
+                best.join("  ")
+            );
+        }
+
+        // The self-check: read through the last layer, this must be the model's own answer.
+        if let Some(end) = layers.last() {
+            let (token, chance) = end.best[0];
+            let theirs = chances[wanted as usize];
+            let gap = (chance - theirs).abs();
+            println!(
+                "\nself-check: lens says {:?} at {:.1}%, the model says {:?} at {:.1}%, apart by {:.1} points",
+                word(token),
+                chance * 100.0,
+                word(wanted),
+                theirs * 100.0,
+                gap * 100.0
+            );
+            println!("same word: {}", token == wanted);
+        }
+        return Ok(());
+    }
+    if let Some(Task::Names { model }) = args.task {
+        shelf.fetch_engine(&mut |_| Ok(()))?;
+        let llama = Arc::new(Llama::load(&shelf.engine())?);
+        let tag = ollama.models()?.into_iter().find(|t| t.name == model);
+        let tag = tag.with_context(|| format!("Ollama has no model called {model}"))?;
+        let (mut replay, _) = lesson::open(&shelf, &llama, &tag.digest)?;
+        let mut seen: Vec<(String, [usize; 4], usize)> = Vec::new();
+        for (name, _, size) in replay.names()? {
+            match seen.iter_mut().find(|(n, s, _)| *n == name && *s == size) {
+                Some((_, _, count)) => *count += 1,
+                None => seen.push((name, size, 1)),
+            }
+        }
+        for (name, size, count) in seen {
+            let shape: Vec<String> = size
+                .iter()
+                .filter(|d| **d > 1)
+                .map(|d| d.to_string())
+                .collect();
+            println!("  {name:<28} {:>18}  x{count}", shape.join(" x "));
         }
         return Ok(());
     }

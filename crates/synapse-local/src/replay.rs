@@ -37,6 +37,8 @@ const WEIGHTS: [&str; 3] = [
 ];
 const PICKED: &str = "ffn_moe_topk";
 const EXPERTS: &str = "ffn_moe_probs";
+/// The stream running through the model, as it stands after each layer.
+const RESIDUAL: &str = "l_out";
 const ATTENTION: &str = "kq_soft_max";
 const HEADS: &str = "kqv";
 
@@ -82,6 +84,8 @@ struct Capture {
     heads: Vec<f32>,
     /// The attention of each head, one after another.
     attention: Vec<Vec<f32>>,
+    /// The stream as it stands after each layer, for the token being looked at.
+    residual: Vec<Vec<f32>>,
 }
 
 impl Observer for Capture {
@@ -93,7 +97,9 @@ impl Observer for Capture {
                 list.push((layer, tensor.size()));
                 false
             }
-            Mode::Moment => name == self.source || [PICKED, ATTENTION, HEADS].contains(&name),
+            Mode::Moment => {
+                name == self.source || [PICKED, ATTENTION, HEADS, RESIDUAL].contains(&name)
+            }
             Mode::Sum { .. } => name == self.source || [PICKED, HEADS].contains(&name),
         }
     }
@@ -163,6 +169,17 @@ impl Observer for Capture {
                     _ => {}
                 }
             });
+        } else if name == RESIDUAL {
+            if self.residual.len() <= layer {
+                self.residual.resize(layer + 1, Vec::new());
+            }
+            // One token is read at a time here, but if a batch arrives the last row is the one
+            // the next word is drawn from.
+            let own = &mut self.residual[layer];
+            tensor.rows::<f32>(buffer, |_, _, row| {
+                own.clear();
+                own.extend(row);
+            });
         } else if name == ATTENTION {
             let attention = &mut self.attention;
             tensor.rows::<f32>(buffer, |_, head, row| {
@@ -203,6 +220,8 @@ pub struct Reading<'a> {
     pub attention: Vec<f32>,
     /// For each head, the [`LOOKS`] positions it attends to most.
     pub looks: Vec<(u32, f32)>,
+    /// The stream as it stands after each layer. Empty if the engine did not hand it over.
+    pub residual: &'a [Vec<f32>],
 }
 
 pub struct Replay {
@@ -226,6 +245,7 @@ impl Replay {
             units: Vec::new(),
             heads: Vec::new(),
             attention: Vec::new(),
+            residual: Vec::new(),
         };
         let mut model = Model::load(llama, file, CONTEXT, BATCH, threads, capture)?;
         let body = explore(&mut model)?;
@@ -244,6 +264,25 @@ impl Replay {
             ids,
             read: Vec::new(),
         })
+    }
+
+    /// Every result the engine hands out while reading one token, with its name and shape. This
+    /// is how a tensor is found by what it is called in this build, rather than by guesswork.
+    pub fn names(&mut self) -> Result<Vec<(String, usize, [usize; 4])>> {
+        self.model.observer().mode = Mode::Explore(HashMap::new());
+        let read = self.read.len();
+        self.model.read(&[0], 0, true)?;
+        self.model.forget_from(read);
+        let capture = self.model.observer();
+        let Mode::Explore(found) = std::mem::replace(&mut capture.mode, Mode::Off) else {
+            anyhow::bail!("nothing was seen");
+        };
+        let mut out: Vec<(String, usize, [usize; 4])> = found
+            .into_iter()
+            .flat_map(|(name, at)| at.into_iter().map(move |(l, s)| (name.clone(), l, s)))
+            .collect();
+        out.sort_by_key(|(name, layer, _)| (*layer, name.clone()));
+        Ok(out)
     }
 
     pub fn body(&self) -> &Body {
@@ -323,6 +362,7 @@ impl Replay {
         capture.units.fill(0.0);
         capture.heads.fill(0.0);
         capture.attention.iter_mut().for_each(Vec::clear);
+        capture.residual.iter_mut().for_each(Vec::clear);
         self.model.read(&[token], position, true)?;
         self.read.push(token);
         let capture = self.model.observer();
@@ -349,6 +389,7 @@ impl Replay {
             heads: &capture.heads,
             attention,
             looks,
+            residual: &capture.residual,
         })
     }
 

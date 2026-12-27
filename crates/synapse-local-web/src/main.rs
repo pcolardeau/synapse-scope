@@ -3,6 +3,7 @@
 mod certainty;
 mod client;
 mod guard;
+mod lens;
 mod origin;
 mod panels;
 mod swap;
@@ -21,6 +22,7 @@ use synapse_protocol::local::{Readiness, Unit};
 use certainty::Knows;
 use client::Scope;
 use guard::Guardrail;
+use lens::Layers;
 use origin::Altered;
 use panels::{
     Agreement, Areas, Composer, Conversation, Heads, NextWord, TheResponse, Transport, Units,
@@ -262,6 +264,7 @@ fn App() -> impl IntoView {
                 </div>
                 <Agreement scope newer=anatomy.newer/>
                 </div>
+                <Layers scope/>
                 <Knows scope/>
                 <Biased scope/>
                 <Guardrail scope/>

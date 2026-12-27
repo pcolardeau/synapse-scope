@@ -167,6 +167,36 @@ impl Session {
         })
     }
 
+    /// Reads one word of the chat again, keeping the stream as it stood after each layer, then
+    /// puts the conversation back as it was. The streams are too large to keep for every word, so
+    /// the word asked about is read a second time instead.
+    pub fn through(&mut self, at: usize) -> Result<(Vec<Vec<f32>>, i32, f32)> {
+        let tokens = self.replay.memory().to_vec();
+        let &token = tokens.get(at).context("that word is not in this chat")?;
+        self.replay.rewind(at)?;
+        let streams = {
+            let reading = self.replay.look(token)?;
+            reading.residual.to_vec()
+        };
+        // What the model itself gives the word that follows, to check the lens against.
+        let chances = self.replay.chances();
+        let next = tokens.get(at + 1).copied();
+        let (wanted, chance) = match next {
+            Some(next) => (next, chances.get(next as usize).copied().unwrap_or(0.0)),
+            None => (chances.iter().enumerate())
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map_or((0, 0.0), |(at, chance)| (at as i32, *chance)),
+        };
+        if let Some(rest) = tokens.get(at + 1..) {
+            self.replay.skim(rest)?;
+        }
+        Ok((streams, wanted, chance))
+    }
+
+    pub fn word(&self, token: i32) -> String {
+        String::from_utf8_lossy(&self.replay.piece(token)).into_owned()
+    }
+
     pub fn parts(&mut self) -> (&mut Replay, &Lesson, Option<&Guard>) {
         (&mut self.replay, &self.lesson, self.guard.as_ref())
     }

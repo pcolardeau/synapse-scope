@@ -52,6 +52,7 @@ impl Scope {
                 Request::Guard(ask) => self.send("api/guard", &ask),
                 Request::Rethink(again) => self.send("api/certainty", &again),
                 Request::Swap(swapped) => self.send("api/swap", &swapped),
+                Request::Through(through) => self.send("api/lens", &through),
                 Request::Stop => self.stop(),
                 Request::Reload => {
                     let _ = window().location().reload();
