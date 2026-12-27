@@ -1,0 +1,18 @@
+Synapse Scope
+Copyright 2026 the Synapse Scope authors. Licensed under the MIT License (see LICENSE).
+
+This project downloads, and its published page includes, work by others:
+
+SmolLM2-135M-Instruct
+  By Hugging Face. Apache License 2.0.
+  https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct
+  The page uses a 4-bit GGUF conversion of it, unchanged apart from being cut into four files.
+
+llm-smollm2 0.1.2
+  The Python package that the GGUF file is taken from.
+  https://pypi.org/project/llm-smollm2/
+
+Hanken Grotesk
+  Copyright 2021 The Hanken Grotesk Project Authors. SIL Open Font License 1.1.
+  https://github.com/marcologous/hanken-grotesk
+  The license is in crates/synapse-web/fonts/OFL.txt.
