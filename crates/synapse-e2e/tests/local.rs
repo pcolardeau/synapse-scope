@@ -108,6 +108,7 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                     extra: 0,
                     missing: 0,
                     settings: vec!["the list of tokens".into()],
+                    searched: None,
                 }),
             ])?,
         ),
