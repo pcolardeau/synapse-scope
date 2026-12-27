@@ -117,6 +117,11 @@ impl Shelf {
     }
 
     /// The weights with this checksum: the copy here, or the published one.
+    /// The weights of a model, from this computer when it has them, else from the library.
+    pub fn weights_of(&self, model: &str, file: &str) -> Result<Weights> {
+        self.open_weights(model, file)
+    }
+
     fn open_weights(&self, model: &str, file: &str) -> Result<Weights> {
         let here = self.weights(file);
         if here.exists() {

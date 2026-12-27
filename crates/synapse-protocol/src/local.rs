@@ -178,6 +178,35 @@ pub enum Finding {
     Unrelated,
 }
 
+/// How the search for a shared direction went, whether or not one was found. Kept so that a
+/// finding of "no shared direction" can be read as a measurement rather than as silence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Search {
+    /// Blocks that write into the shared stream, in the middle layers. These are the ones removing
+    /// a direction would change.
+    pub eligible: u32,
+    /// Of those, the ones the two models hold identically, which carry no change to search.
+    pub untouched: u32,
+    /// Blocks that were searched.
+    pub blocks: u32,
+    /// How far the strongest shared direction stood out from the next one. It must beat 1.35.
+    pub stands_out: f32,
+    /// How many of those blocks were changed along it. It must be 80% of them.
+    pub aligned: u32,
+}
+
+impl Search {
+    pub fn of(blocks: u32, stands_out: f32, aligned: u32) -> Self {
+        Self {
+            eligible: 0,
+            untouched: 0,
+            blocks,
+            stands_out,
+            aligned,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Origin {
     /// What it was compared with.
@@ -192,6 +221,9 @@ pub struct Origin {
     pub layers: Vec<f32>,
     /// How many of the searched blocks were changed along the shared direction, and of how many.
     pub direction: Option<(u32, u32)>,
+    /// How that search went, found or not.
+    #[serde(default)]
+    pub searched: Option<Search>,
     /// Blocks that only this model has, and that only the other has.
     pub extra: u32,
     pub missing: u32,

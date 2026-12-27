@@ -10,7 +10,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Result, ensure};
-use synapse_protocol::local::{Finding, Origin};
+use synapse_protocol::local::{Finding, Origin, Search};
 
 use crate::gguf::{Block, Weights};
 use crate::llama::Llama;
@@ -71,6 +71,8 @@ struct Look {
     beyond: f32,
     /// How the changes of the rows go together, if it was searched.
     together: Option<Square>,
+    /// Whether this block is one that removing a direction would change.
+    wrote: bool,
 }
 
 /// A symmetric table of numbers.
@@ -208,6 +210,7 @@ pub fn compare(
         extra: (model.blocks.len() - shared.len()) as u32,
         missing: (known.blocks.len() - shared.len()) as u32,
         settings: changed_settings(model, known),
+        searched: None,
     };
     let fitting = shared.iter().filter(|(_, a, b)| a.size == b.size).count();
     if shared.is_empty() || fitting * 10 < shared.len() * 9 {
@@ -261,7 +264,18 @@ pub fn compare(
         let (sum, count) = of_layer.fold((0.0, 0), |(sum, n), l| (sum + l.apart, n + 1));
         *own = sum / count.max(1) as f32;
     }
-    origin.direction = direction(looks.iter().filter_map(|l| l.together.as_ref()).collect());
+    let wrote = looks.iter().filter(|l| l.wrote);
+    let (eligible, untouched) = wrote.fold((0, 0), |(n, same), l| {
+        (n + 1, same + u32::from(l.identical))
+    });
+    let (found, mut searched) =
+        direction(looks.iter().filter_map(|l| l.together.as_ref()).collect());
+    origin.direction = found;
+    if let Some(searched) = searched.as_mut() {
+        searched.eligible = eligible;
+        searched.untouched = untouched;
+    }
+    origin.searched = searched;
     let rounded = looks.iter().filter(|l| !l.identical && l.explained > 0.0);
     let typical = middle(rounded.map(|l| l.apart / l.explained).collect());
     let many = origin.changed as f32 > FEW * shared.len() as f32;
@@ -308,6 +322,7 @@ fn look(
             explained: 0.0,
             beyond: f32::INFINITY,
             together: None,
+            wrote: many,
         });
     }
     let (across, rows) = (a.across(), a.rows());
@@ -330,6 +345,7 @@ fn look(
             explained: 0.0,
             beyond: 0.0,
             together: None,
+            wrote: many,
         });
     }
     let numbers = usize::try_from(across * count)?;
@@ -356,14 +372,20 @@ fn look(
         explained,
         beyond: apart / allowed,
         together,
+        wrote: many,
     })
 }
 
 /// Whether most blocks were changed along one and the same direction: how many were, and of how many.
-fn direction(blocks: Vec<&Square>) -> Option<(u32, u32)> {
-    let size = blocks.first()?.size;
+fn direction(blocks: Vec<&Square>) -> (Option<(u32, u32)>, Option<Search>) {
+    let Some(size) = blocks.first().map(|b| b.size) else {
+        // Nothing to search. Said plainly, so it is not read as "no direction was there".
+        return (None, Some(Search::of(0, 0.0, 0)));
+    };
     if blocks.len() < FEWEST_BLOCKS || blocks.iter().any(|b| b.size != size) {
-        return None;
+        // Too few to tell anything from, or not alike enough to add together.
+        let blocks = blocks.len() as u32;
+        return (None, Some(Search::of(blocks, 0.0, 0)));
     }
     let mut all = Square {
         size,
@@ -378,7 +400,19 @@ fn direction(blocks: Vec<&Square>) -> Option<(u32, u32)> {
         .filter(|b| dot(&b.strongest().0, &shared).abs() > ALIGNED)
         .count();
     let found = strength > STANDS_OUT * next && aligned as f32 >= MOST * blocks.len() as f32;
-    found.then_some((aligned as u32, blocks.len() as u32))
+    let search = Search::of(
+        blocks.len() as u32,
+        if next > 0.0 {
+            strength / next
+        } else {
+            f32::INFINITY
+        },
+        aligned as u32,
+    );
+    (
+        found.then_some((aligned as u32, blocks.len() as u32)),
+        Some(search),
+    )
 }
 
 /// Settings that change how a model reads or writes, and differ.
@@ -416,6 +450,10 @@ mod tests {
         noise(seed, 64 * 200).chunks(200).map(Vec::from).collect()
     }
 
+    fn found(blocks: Vec<Square>) -> Option<(u32, u32)> {
+        direction(blocks.iter().collect()).0
+    }
+
     #[test]
     fn a_direction_that_all_layers_share_is_found() {
         let down = noise(99, 64);
@@ -428,12 +466,14 @@ mod tests {
             }
             Square::of(&rows)
         };
-        let find = |blocks: Vec<Square>| direction(blocks.iter().collect());
-        assert_eq!(find((1..9).map(|s| marked(s, 3.0)).collect()), Some((8, 8)));
-        assert_eq!(find((1..9).map(|s| Square::of(&rows(s))).collect()), None);
+        assert_eq!(
+            found((1..9).map(|s| marked(s, 3.0)).collect()),
+            Some((8, 8))
+        );
+        assert_eq!(found((1..9).map(|s| Square::of(&rows(s))).collect()), None);
         // Not enough of them.
-        assert_eq!(find((1..4).map(|s| marked(s, 3.0)).collect()), None);
-        assert_eq!(find(Vec::new()), None);
+        assert_eq!(found((1..4).map(|s| marked(s, 3.0)).collect()), None);
+        assert_eq!(found(Vec::new()), None);
         // One in each layer, but never the same.
         let own = |seed: u32| {
             let (mut rows, down) = (rows(seed), noise(seed + 900, 64));
@@ -445,7 +485,7 @@ mod tests {
             }
             Square::of(&rows)
         };
-        assert_eq!(find((1..9).map(own).collect()), None);
+        assert_eq!(found((1..9).map(own).collect()), None);
     }
 
     #[test]

@@ -87,6 +87,13 @@ enum Task {
     },
     /// Walk the seals of a record and say whether they hold.
     Sealed { record: PathBuf },
+    /// List what a file of weights holds, by name and shape. Works on a published model too.
+    Blocks {
+        model: String,
+        /// Show every block, not one of each kind.
+        #[arg(long)]
+        all: bool,
+    },
     /// Chat without the page, and compare Ollama's probabilities with the replay's.
     Check { models: Vec<String> },
 }
@@ -280,6 +287,32 @@ fn main() -> Result<()> {
                 10,
                 about.works()
             );
+        }
+        return Ok(());
+    }
+    if let Some(Task::Blocks { model, all }) = args.task {
+        let own = (ollama.card(&model).map(|card| card.file))
+            .or_else(|_| shelf::latest_weights(&model))?;
+        let weights = shelf.weights_of(&model, &own)?;
+        let mut seen = std::collections::BTreeMap::new();
+        for (name, block) in &weights.blocks {
+            let shape: Vec<String> = block.size.iter().map(u64::to_string).collect();
+            let kind = format!("{} kind {}", shape.join("x"), block.kind);
+            let sort = name.split('.').map(|p| {
+                if p.chars().all(|c| c.is_ascii_digit()) {
+                    "N"
+                } else {
+                    p
+                }
+            });
+            let sort = sort.collect::<Vec<_>>().join(".");
+            let entry = seen
+                .entry(if all { name.clone() } else { sort })
+                .or_insert((0, kind));
+            entry.0 += 1;
+        }
+        for (name, (count, kind)) in seen {
+            println!("{name:48} {kind:24} x{count}");
         }
         return Ok(());
     }
