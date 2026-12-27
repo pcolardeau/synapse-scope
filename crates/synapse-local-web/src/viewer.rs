@@ -6,8 +6,12 @@ use synapse_brain::{Layout, Shape};
 use synapse_core::frame::decode_strength;
 use synapse_core::{Area, FrameRole};
 use synapse_protocol::local::{
-    Anatomy, Ask, Compare, LOOKS, ModelInfo, Moment, Origin, Readiness, Update,
+    Anatomy, Ask, Compare, GuardAsk, GuardInfo, LOOKS, ModelInfo, Moment, Origin, Readiness, Update,
 };
+
+/// A question asked without, and then with, the maker's packed instructions: how strongly each
+/// reply looked like a refusal, and what it said.
+pub type BothWays = ((f32, String), (f32, String));
 
 /// Older tokens keep their words but lose their details, because each has up to half a megabyte.
 const DETAILED: usize = 700;
@@ -22,6 +26,7 @@ pub enum Request {
     Setup(String),
     Ask(Ask),
     Compare(Compare),
+    Guard(GuardAsk),
     /// Drop the open request.
     Stop,
     /// The model is set up, so start again with it.
@@ -35,6 +40,7 @@ enum Doing {
     SettingUp,
     Answering,
     Comparing,
+    Guarding,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +112,10 @@ pub struct Viewer {
     pub draft: String,
     /// The latest comparison, or why there is none.
     origin: Option<Result<Origin, String>>,
+    /// How well the refusal probe works, once one has been learned.
+    guard: Option<GuardInfo>,
+    /// The same question without and with the maker's packed instructions.
+    guard_source: Option<Result<BothWays, String>>,
 }
 
 impl Viewer {
@@ -135,6 +145,8 @@ impl Viewer {
             unit: None,
             draft: String::new(),
             origin: None,
+            guard: None,
+            guard_source: None,
         }
     }
 
@@ -274,6 +286,51 @@ impl Viewer {
         self.origin.as_ref()
     }
 
+    /// Learns what this model's refusals look like inside it.
+    pub fn learn_guard(&mut self) -> Vec<Request> {
+        let Some(model) = self.chosen.clone().filter(|_| self.can_ask()) else {
+            return Vec::new();
+        };
+        self.doing = Doing::Guarding;
+        self.progress = Some(0.0);
+        vec![Request::Guard(GuardAsk {
+            model,
+            question: None,
+        })]
+    }
+
+    /// Asks one question both ways, to see where a refusal comes from.
+    pub fn guard_source(&mut self, question: String) -> Vec<Request> {
+        let model = self.chosen.clone().filter(|_| self.can_ask());
+        let Some(model) = model.filter(|_| !question.trim().is_empty()) else {
+            return Vec::new();
+        };
+        self.doing = Doing::Guarding;
+        self.guard_source = None;
+        vec![Request::Guard(GuardAsk {
+            model,
+            question: Some(question),
+        })]
+    }
+
+    pub fn guarding(&self) -> bool {
+        self.doing == Doing::Guarding
+    }
+
+    pub fn guard(&self) -> Option<&GuardInfo> {
+        self.guard.as_ref()
+    }
+
+    pub fn guard_result(&self) -> Option<&Result<BothWays, String>> {
+        self.guard_source.as_ref()
+    }
+
+    /// How strongly each token of the reply looks like a refusal.
+    pub fn pressure(&self, tokens: &[usize]) -> Vec<f32> {
+        let at = |t: &usize| self.moments.get(*t).and_then(|m| m.guard).unwrap_or(0.0);
+        tokens.iter().map(at).collect()
+    }
+
     /// Forgets the conversation.
     pub fn start_over(&mut self) {
         if self.busy() {
@@ -301,6 +358,7 @@ impl Viewer {
                     choosy,
                 });
                 self.area = Arc::new(area);
+                self.guard = anatomy.guard;
                 self.anatomy = Some(Arc::new(anatomy));
             }
             Update::Ready => {
@@ -327,6 +385,18 @@ impl Viewer {
                     status = format!("{status} {note}");
                 }
                 self.end(status);
+            }
+            Update::Guard(info) => {
+                self.end("The refusal probe is ready.".into());
+                self.guard = Some(info);
+            }
+            Update::GuardSource { plain, instructed } => {
+                self.end("Asked both ways.".into());
+                self.guard_source = Some(Ok((plain, instructed)));
+            }
+            Update::Failed(reason) if self.guarding() => {
+                self.end("That did not work.".into());
+                self.guard_source = Some(Err(reason));
             }
             Update::Origin(origin) => {
                 self.end("Compared. The result is further down.".into());
@@ -680,6 +750,7 @@ mod tests {
                 score: (24, 24),
                 newer: false,
                 system: None,
+                guard: None,
                 relatives: Vec::new(),
             },
             area: vec![Area::Code, Area::Places, Area::General],
@@ -698,6 +769,7 @@ mod tests {
             role,
             position,
             chance: (role == FrameRole::Reply).then_some((0.9, 0.8)),
+            guard: Some(0.3),
             next: Vec::new(),
             next_from_ollama: false,
             activations: vec![127, -50, 0],
@@ -812,6 +884,33 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_probe_is_learned_and_then_used() {
+        let mut viewer = opened();
+        assert!(viewer.guard().is_none());
+        assert!(matches!(&viewer.learn_guard()[..], [Request::Guard(g)] if g.question.is_none()));
+        assert!(viewer.guarding() && viewer.ask("hi".into()).is_empty());
+        let info = GuardInfo {
+            score: (6, 6),
+            declined: 9,
+            works: true,
+        };
+        viewer.hear(Update::Guard(info));
+        assert_eq!(viewer.guard(), Some(&info));
+        // An empty question asks nothing.
+        assert!(viewer.guard_source("  ".into()).is_empty());
+        assert!(matches!(
+            &viewer.guard_source("why".into())[..],
+            [Request::Guard(g)] if g.question.as_deref() == Some("why")
+        ));
+        viewer.hear(Update::GuardSource {
+            plain: (0.2, "Sure".into()),
+            instructed: (0.9, "I can't".into()),
+        });
+        assert!(viewer.guard_result().unwrap().is_ok());
+        assert!(viewer.can_ask());
+    }
+
+    #[test]
     fn every_control_works_with_nothing_to_show() {
         let mut viewer = Viewer::new(true, 1);
         assert!(viewer.list(Vec::new(), Some("x")).is_empty());
@@ -821,7 +920,7 @@ mod tests {
         viewer.step(-1);
         viewer.step(5);
         viewer.start_over();
-        assert!(viewer.compare(None).is_empty());
+        assert!(viewer.compare(None).is_empty() && viewer.learn_guard().is_empty());
         viewer.select_unit(9);
         assert!(viewer.strongest(5).is_empty() && viewer.fires_on(9).is_empty());
         assert_eq!(viewer.attention(), (Vec::new(), 0.0));

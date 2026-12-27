@@ -7,9 +7,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use synapse_protocol::local::{self, Ask, Compare, ModelInfo, Readiness, Update};
+use synapse_protocol::local::{
+    self, Ask, Compare, GuardAsk, GuardInfo, ModelInfo, Readiness, Update,
+};
 
 use crate::chat::{Session, anatomy};
+use crate::guard;
 use crate::lesson;
 use crate::llama::Llama;
 use crate::ollama::{Ollama, Tag};
@@ -89,6 +92,7 @@ impl Server {
                 let result = match path {
                     "/api/open" => self.open(&serde_json::from_slice(&request.body)?, &mut tell),
                     "/api/setup" => self.setup(&serde_json::from_slice(&request.body)?, &mut tell),
+                    "/api/guard" => self.guard(&serde_json::from_slice(&request.body)?, &mut tell),
                     "/api/origin" => {
                         self.origin(&serde_json::from_slice(&request.body)?, &mut tell)
                     }
@@ -209,14 +213,60 @@ impl Server {
         let known = self.shelf.load(&tag.digest);
         let lesson = known.with_context(|| format!("{} is not set up", choice.model))?;
         let card = self.ollama.card(&choice.model)?;
-        tell(anatomy(&choice.model, &lesson, &card))?;
+        let probe = self.shelf.load_guard(&tag.digest, lesson.usual.len()).ok();
+        let probe = probe.filter(|p| p.about.file == lesson.about.file);
+        tell(anatomy(&choice.model, &lesson, &card, probe.as_ref()))?;
         if session.as_ref().is_none_or(|s| s.name != choice.model) {
             *session = None; // frees the memory first
             tell(Update::Status(format!("Loading {}…", choice.model)))?;
             let (replay, lesson) = lesson::open(&self.shelf, &self.llama()?, &tag.digest)?;
-            *session = Some(Session::new(choice.model.clone(), replay, lesson)?);
+            let mut fresh = Session::new(choice.model.clone(), replay, lesson)?;
+            fresh.guard = probe;
+            *session = Some(fresh);
         }
         tell(Update::Ready)
+    }
+
+    /// Learns the refusal probe, or tests where a refusal comes from.
+    fn guard(&self, ask: &GuardAsk, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {
+        let Some(question) = ask.question.clone() else {
+            let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+            *session = None; // makes room
+            drop(session);
+            tell(Update::Status(
+                "Learning what its refusals look like…".into(),
+            ))?;
+            let learned = guard::learn(
+                &self.shelf,
+                &self.ollama,
+                &self.llama()?,
+                &ask.model,
+                &mut |part| tell(Update::Progress(part)),
+            )?;
+            return tell(Update::Guard(GuardInfo {
+                score: learned.about.score,
+                declined: learned.about.declined,
+                works: learned.about.works(),
+            }));
+        };
+        let packed = self.ollama.card(&ask.model)?.system;
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = session.as_mut().context("no model is loaded")?;
+        tell(Update::Status("Asking it both ways…".into()))?;
+        let name = session.name.clone();
+        let (replay, lesson, probe) = session.parts();
+        let probe = probe.context("learn the refusal probe first")?.clone();
+        let both = guard::source(
+            &self.ollama,
+            replay,
+            lesson,
+            &probe,
+            &name,
+            &question,
+            packed.as_deref(),
+        )?;
+        let [plain, instructed] = both;
+        tell(Update::GuardSource { plain, instructed })
     }
 
     /// Compares a model's weights with a known release. It needs no loaded model.

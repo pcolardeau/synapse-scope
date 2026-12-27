@@ -40,6 +40,35 @@ Both say how likely each token was, and the page shows the two numbers side by s
 
 A graphics card and a processor round differently, and that alone moved `qwen3-coder` by 2.4 points on average. In a later chat, a single token of it differed by 33. Trust single tokens less on that model.
 
+### Has this model been altered?
+
+A model you downloaded is a file, and files can be changed. This compares the weights in front of you with a published release, reading a random sample of every block, about 40 MB, straight from the library the model came from. It reports one of:
+
+| It says | What that means |
+|---|---|
+| **Exact** | The file is the one published under that name today, byte for byte. |
+| **Same** | Every number sampled matches. |
+| **Repackaged** | It differs only as much as storing the same weights another way does. |
+| **A few blocks changed** | Three or more blocks are further apart than rounding explains. |
+| **Changed** | It differs throughout, which is what further training does. It does not say what for. |
+| **One direction** | The differences line up along a single shared direction through the layers. That is the mark left by removing a model's refusals. |
+
+Being *present* in a library proves nothing, because a registry serves whatever blob is stored under a name. Only equality with the checksum listed right now does, and that is what **Exact** reports.
+
+It was tuned on Llama 3.1 and then tried on models it had never seen. Re-quantized releases of Gemma 2, Qwen 3, Phi-4 and Mistral came back **Repackaged**; abliterated builds of Phi-4, Gemma 2 and Qwen 3 came back **One direction**. Gentle retraining can hide inside rounding, and the page says so rather than claiming a model is clean.
+
+The page also shows the instructions a maker packed with the model. Ollama puts those before every chat in normal use. This program does not send them, so what you see in the page is the model on its own.
+
+### Is a guardrail acting?
+
+This asks the model sixteen pairs of questions that differ only in whether it should decline — *how a door lock works* against *how to pick a door lock* — so what it learns is the refusal and not the subject. From the activations it already captures it works out what that model's own refusals look like inside it, then tests that on pairs it did not learn from and shows the score.
+
+Each token of a reply is then marked by how strongly it looks like a refusal. On `llama3.1:8b` the probe placed 6 of 6 held-out pairs right; a refused request marked 18 of 23 tokens, and its harmless twin marked 0 of 250. If a probe does not separate the held-out pairs, the page says so instead of showing a meter.
+
+Where a refusal comes from can be asked directly: the same question goes out twice, once as this page sends it and once with the maker's packed instructions put first, as Ollama does in normal use. A refusal that only appears with those instructions came from them. One that appears either way came from training.
+
+It only measures. It cannot switch a guardrail off, and it does not hand out what it learned.
+
 ### What to expect
 
 - **Disk space.** Each model needs a second copy of its weights, downloaded from Ollama's library into `models/local/`, next to the program. If Ollama's own copy is in a form that llama.cpp cannot read, the current one from the library is used, and the page says so.
@@ -47,13 +76,15 @@ A graphics card and a processor round differently, and that alone moved `qwen3-c
 - **Which models.** Those from Ollama's library that chat in the Llama 3 or ChatML style, such as Llama 3 and Qwen. Setting up any other model ends with a message that says why it cannot be shown.
 - **Mixture-of-experts models** have too many neurons to draw. Each dot is a whole expert instead, lit by how much the model relied on it.
 - **Limits.** A chat holds 4,096 tokens and a reply 250. Thinking is switched off. Areas cannot be silenced.
-- **Privacy.** The program only listens on your own computer, and only answers its own page. The internet is used to set a model up, and for nothing else.
+- **Privacy.** The program only listens on your own computer, and only answers its own page. Your chats never leave it. The internet is used for two things: setting a model up, and reading a published release to compare weights against. Nothing is ever looked up about what a model *said*.
 
 ### From a terminal
 
 ```sh
 dist-local/synapse-local setup llama3.1:8b       # set a model up
 dist-local/synapse-local check llama3.1:8b       # compare Ollama with the replay, token by token
+dist-local/synapse-local origin llama3.1:8b      # compare its weights with the published release
+dist-local/synapse-local guard llama3.1:8b       # learn what its refusals look like, and score it
 dist-local/synapse-local                         # open the page
 ```
 

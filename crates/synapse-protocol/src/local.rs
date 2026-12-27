@@ -53,10 +53,23 @@ pub struct Anatomy {
     /// The replay uses a newer copy of the weights than Ollama does, because Ollama's is in a form
     /// that it cannot read.
     pub newer: bool,
-    /// Instructions that the maker packed with the model.
+    /// Instructions that the maker packed with the model. This tool does not send them.
     pub system: Option<String>,
+    /// The refusal probe, if one has been learned.
+    pub guard: Option<GuardInfo>,
     /// Well-known models that are built the same way.
     pub relatives: Vec<String>,
+}
+
+/// How well a model's refusal probe works. The probe itself never leaves the computer.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GuardInfo {
+    /// Held-out pairs placed right, and how many there were.
+    pub score: (u32, u32),
+    /// How many of the 10 teaching prompts the model declined in its own words.
+    pub declined: u32,
+    /// Whether it separated them well enough to be shown.
+    pub works: bool,
 }
 
 /// How a model's weights compare with those of a known release.
@@ -110,6 +123,8 @@ pub struct Moment {
     /// How likely this token was, according to Ollama and to the replay. Ollama only says so for
     /// the reply.
     pub chance: Option<(f32, f32)>,
+    /// How strongly this token looks like a refusal, from 0 to 1.
+    pub guard: Option<f32>,
     /// The likeliest next tokens.
     pub next: Vec<(String, f32)>,
     /// `next` comes from Ollama, not from the replay.
@@ -155,6 +170,13 @@ pub enum Update {
         cut: bool,
     },
     Origin(Origin),
+    /// A refusal probe was learned.
+    Guard(GuardInfo),
+    /// The same question without, and then with, the maker's packed instructions.
+    GuardSource {
+        plain: (f32, String),
+        instructed: (f32, String),
+    },
     /// The model is set up, or loaded.
     Ready,
     Failed(String),
@@ -166,6 +188,13 @@ pub struct Ask {
     /// A new number starts a new chat.
     pub chat: u32,
     pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuardAsk {
+    pub model: String,
+    /// Without it, learn the probe. With it, test where a refusal comes from.
+    pub question: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -299,6 +328,7 @@ mod tests {
                     score: (23, 24),
                     newer: false,
                     system: Some("Be kind.".into()),
+                    guard: None,
                     relatives: vec!["b:1b".into()],
                 },
                 area: vec![Area::Code, Area::General],
@@ -309,6 +339,7 @@ mod tests {
                 role: FrameRole::Reply,
                 position: 1,
                 chance: Some((0.5, 0.49)),
+                guard: Some(0.25),
                 next: vec![("a".into(), 0.9)],
                 next_from_ollama: true,
                 activations: vec![-127, 5],

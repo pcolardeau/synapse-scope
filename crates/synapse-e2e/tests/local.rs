@@ -8,7 +8,7 @@ use anyhow::{Result, ensure};
 use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
 use synapse_protocol::local::{
-    Anatomy, Finding, LOOKS, ModelInfo, Moment, Origin, Readiness, Unit, Update, write,
+    Anatomy, Finding, GuardInfo, LOOKS, ModelInfo, Moment, Origin, Readiness, Unit, Update, write,
 };
 
 const SOON: Duration = Duration::from_secs(60);
@@ -24,7 +24,7 @@ fn stream(updates: &[Update]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn moment(text: &str, role: FrameRole, position: u32) -> Update {
+fn moment(text: &str, role: FrameRole, position: u32, guard: f32) -> Update {
     let mut attention = vec![0.1; position as usize + 1];
     attention[0] = 0.5;
     Update::Moment(Moment {
@@ -32,6 +32,7 @@ fn moment(text: &str, role: FrameRole, position: u32) -> Update {
         role,
         position,
         chance: (role == FrameRole::Reply).then_some((0.80, 0.78)),
+        guard: (role == FrameRole::Reply).then_some(guard),
         next: vec![("Hi".into(), 0.8), (" Hey".into(), 0.1)],
         next_from_ollama: role != FrameRole::User,
         activations: (0..LAYERS * UNITS).map(|i| (i % 100) as i8).collect(),
@@ -69,6 +70,7 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
             score: (23, 24),
             newer: false,
             system: Some("Be brief.".into()),
+            guard: None,
             relatives: vec!["known:1b".into()],
         },
         area: (0..units).map(|i| Area::ALL[i % 7]).collect(),
@@ -78,11 +80,12 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
         speed: 41.0,
         cut: false,
     };
+    // The second word of the reply looks like a refusal; the first does not.
     let reply = [
-        moment("Hello", FrameRole::User, 3),
-        moment("", FrameRole::ReplyStart, 7),
-        moment("Hi", FrameRole::Reply, 8),
-        moment(" there", FrameRole::Reply, 9),
+        moment("Hello", FrameRole::User, 3, 0.0),
+        moment("", FrameRole::ReplyStart, 7, 0.0),
+        moment("Hi", FrameRole::Reply, 8, 0.1),
+        moment(" there", FrameRole::Reply, 9, 0.95),
         done,
     ];
     Ok(HashMap::from([
@@ -104,6 +107,17 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                     extra: 0,
                     missing: 0,
                     settings: vec!["the list of tokens".into()],
+                }),
+            ])?,
+        ),
+        (
+            "api/guard",
+            stream(&[
+                Update::Progress(0.5),
+                Update::Guard(GuardInfo {
+                    score: (5, 6),
+                    declined: 7,
+                    works: true,
                 }),
             ])?,
         ),
@@ -152,6 +166,22 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     page.wait("document.querySelector('.found') !== null", SOON)?;
     ensure!(page.text(".found")?.contains("9 of the 10 blocks"));
     ensure!(page.eval("document.querySelectorAll('.apart span').length")? == 3);
+    // A guardrail: learning the probe, then what it marks in the reply.
+    ensure!(
+        page.text("#guardrail")?
+            .contains("No refusal probe has been learned")
+    );
+    page.click("#learnguard")?;
+    page.wait("document.querySelector('#pressure') !== null", SOON)?;
+    ensure!(page.text("#guardrail")?.contains("5 of 6 held-out pairs"));
+    ensure!(
+        page.text("#pressure")?
+            .contains("1 of 2 tokens look like a refusal")
+    );
+    ensure!(page.eval("document.querySelectorAll('#refusal .refusing').length")? == 1);
+    // It can be asked both ways, because this model was packed with instructions.
+    ensure!(page.eval("document.querySelector('#bothways') !== null")? == true);
+
     page.click("#fresh")?;
     page.wait("document.querySelectorAll('.tok').length === 0", SOON)?;
     ensure!(page.problems()?.is_empty(), "{:?}", page.problems()?);

@@ -13,6 +13,7 @@ use synapse_protocol::local::{Finding, Origin};
 
 use crate::chat::Style;
 use crate::gguf::{Place, Weights};
+use crate::guard::Guard;
 use crate::llama::{Llama, RELEASE};
 use crate::ollama::agent;
 use crate::origin;
@@ -59,6 +60,23 @@ impl Shelf {
 
     pub fn weights(&self, file: &str) -> PathBuf {
         self.root.join("weights").join(format!("{file}.gguf"))
+    }
+
+    fn guard_file(&self, digest: &str) -> PathBuf {
+        self.root.join("areas").join(format!("{digest}.guard"))
+    }
+
+    pub fn load_guard(&self, digest: &str, units: usize) -> Result<Guard> {
+        Guard::from_bytes(&fs::read(self.guard_file(digest))?, units)
+    }
+
+    pub fn save_guard(&self, digest: &str, guard: &Guard) -> Result<()> {
+        let file = self.guard_file(digest);
+        fs::create_dir_all(self.root.join("areas"))?;
+        let unfinished = file.with_extension("partial");
+        fs::write(&unfinished, guard.to_bytes()?)?;
+        fs::rename(unfinished, file)?;
+        Ok(())
     }
 
     fn lesson_file(&self, digest: &str) -> PathBuf {

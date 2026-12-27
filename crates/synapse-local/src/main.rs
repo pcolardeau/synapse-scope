@@ -2,6 +2,7 @@
 
 mod chat;
 mod gguf;
+mod guard;
 mod lesson;
 mod llama;
 mod ollama;
@@ -52,6 +53,8 @@ struct Args {
 enum Task {
     /// Get a model's weights and learn its areas. The page can do this too.
     Setup { models: Vec<String> },
+    /// Learn what this model's refusals look like inside it, and test the probe.
+    Guard { models: Vec<String> },
     /// Compare a model's weights with a release that people know. Reads a sample of them from the
     /// library, or all of a file on this computer.
     Origin {
@@ -70,6 +73,27 @@ fn main() -> Result<()> {
     if let Some(Task::Check { models }) = args.task {
         for model in models {
             check(&shelf, &ollama, &model)?;
+        }
+        return Ok(());
+    }
+    if let Some(Task::Guard { models }) = args.task {
+        shelf.fetch_engine(&mut |_| Ok(()))?;
+        let llama = Arc::new(Llama::load(&shelf.engine())?);
+        for model in models {
+            let guard = guard::learn(&shelf, &ollama, &llama, &model, &mut |part| {
+                print!("\r  {:.0}%   ", part * 100.0);
+                std::io::stdout().flush()?;
+                Ok(())
+            })?;
+            let about = &guard.about;
+            println!(
+                "\r{model}: right on {} of {} held-out pairs, declined {} of {} teaching prompts, shown: {}",
+                about.score.0,
+                about.score.1,
+                about.declined,
+                10,
+                about.works()
+            );
         }
         return Ok(());
     }

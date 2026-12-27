@@ -6,8 +6,9 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use synapse_core::FrameRole;
 use synapse_core::frame::{USUAL_HEAD, encode_activation};
-use synapse_protocol::local::{Anatomy, Moment, Update};
+use synapse_protocol::local::{Anatomy, GuardInfo, Moment, Update};
 
+use crate::guard::Guard;
 use crate::ollama::{Card, Ollama, Said, Wish};
 use crate::origin::relatives;
 use crate::replay::{CONTEXT, Replay};
@@ -51,6 +52,23 @@ impl Style {
             (_, false) => "<|im_start|>user\n",
             (_, true) => "<|im_end|>\n<|im_start|>user\n",
         }
+    }
+
+    /// A whole prompt with instructions put before the message, as Ollama would in normal use.
+    pub fn with_system(self, system: &str, message: &str) -> String {
+        let (open, close) = match self {
+            Self::Llama3 => (
+                "<|start_header_id|>system<|end_header_id|>\n\n",
+                "<|eot_id|>",
+            ),
+            _ => ("<|im_start|>system\n", "<|im_end|>\n"),
+        };
+        let head = format!("{open}{system}{close}");
+        let body = match self {
+            Self::Llama3 => format!("<|start_header_id|>user<|end_header_id|>\n\n{message}"),
+            _ => format!("<|im_start|>user\n{message}"),
+        };
+        format!("{head}{body}{}", self.after())
     }
 
     /// What comes between a message and its reply.
@@ -123,6 +141,7 @@ pub struct Session {
     pub name: String,
     replay: Replay,
     lesson: Lesson,
+    pub guard: Option<Guard>,
     /// Which chat this is.
     chat: Option<u32>,
     /// All of it, as Ollama gets it.
@@ -142,9 +161,14 @@ impl Session {
             name,
             replay,
             lesson,
+            guard: None,
             chat: None,
             text: String::new(),
         })
+    }
+
+    pub fn parts(&mut self) -> (&mut Replay, &Lesson, Option<&Guard>) {
+        (&mut self.replay, &self.lesson, self.guard.as_ref())
     }
 
     pub fn ask(&mut self, ollama: &Ollama, chat: u32, message: &str, tell: Tell) -> Result<()> {
@@ -272,12 +296,16 @@ impl Session {
         let heads = reading.heads.iter().zip(&self.lesson.head_usual);
         let heads = heads.map(|(h, u)| (h / u * USUAL_HEAD) as u8).collect();
         let (attention, looks) = (reading.attention, reading.looks);
+        let guard = (self.guard.as_ref())
+            .filter(|g| g.about.works())
+            .map(|g| g.pressure(reading.units, &self.lesson.usual));
         let next = self.likeliest();
         Ok(Moment {
             text,
             role,
             position,
             chance,
+            guard,
             next,
             next_from_ollama: false,
             activations,
@@ -306,7 +334,7 @@ impl Session {
 }
 
 /// What the page needs to know about a model before it says anything.
-pub fn anatomy(name: &str, lesson: &Lesson, card: &Card) -> Update {
+pub fn anatomy(name: &str, lesson: &Lesson, card: &Card, guard: Option<&Guard>) -> Update {
     let body = &lesson.about.body;
     Update::Anatomy {
         anatomy: Anatomy {
@@ -320,6 +348,11 @@ pub fn anatomy(name: &str, lesson: &Lesson, card: &Card) -> Update {
             score: lesson.about.score,
             newer: lesson.about.file != card.file,
             system: card.system.clone(),
+            guard: guard.map(|g| GuardInfo {
+                score: g.about.score,
+                declined: g.about.declined,
+                works: g.about.works(),
+            }),
             relatives: relatives(name, &card.build),
         },
         area: lesson.area.clone(),

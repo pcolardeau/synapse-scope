@@ -105,7 +105,7 @@ pub fn Altered(scope: Scope, anatomy: Arc<Anatomy>) -> impl IntoView {
     let comparing = Memo::new(move |_| scope.read(|v| v.comparing()));
     let packed = match anatomy.system.clone() {
         Some(text) => view! {
-            <p class="small">"The maker packed these instructions with it. Ollama puts them before every chat, without showing them:"</p>
+            <p class="small">"The maker packed these instructions with it. Ollama puts them before every chat in normal use. This page does not send them, so what you see here is the model on its own:"</p>
             <blockquote id="packed">{text}</blockquote>
         }
         .into_any(),

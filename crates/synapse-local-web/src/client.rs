@@ -49,6 +49,7 @@ impl Scope {
                 Request::Setup(model) => self.send("api/setup", &Choice { model }),
                 Request::Ask(ask) => self.send("api/ask", &ask),
                 Request::Compare(compare) => self.send("api/origin", &compare),
+                Request::Guard(ask) => self.send("api/guard", &ask),
                 Request::Stop => self.stop(),
                 Request::Reload => {
                     let _ = window().location().reload();
