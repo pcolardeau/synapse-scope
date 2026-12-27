@@ -1,0 +1,722 @@
+//! Everything the page knows and how it changes. No browser code, so it can be tested natively.
+
+use std::sync::Arc;
+
+use synapse_brain::{Layout, Shape};
+use synapse_core::frame::decode_strength;
+use synapse_core::{Area, FrameRole};
+use synapse_protocol::local::{Anatomy, Ask, LOOKS, ModelInfo, Moment, Readiness, Update};
+
+/// Older tokens keep their words but lose their details, because each has up to half a megabyte.
+const DETAILED: usize = 700;
+
+/// Something for the page to ask the server.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    Open(String),
+    Setup(String),
+    Ask(Ask),
+    /// Drop the open request.
+    Stop,
+    /// The model is set up, so start again with it.
+    Reload,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Doing {
+    Nothing,
+    Opening,
+    SettingUp,
+    Answering,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speaker {
+    You,
+    Model,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turn {
+    pub serial: u64,
+    pub speaker: Speaker,
+    /// Places in the list of moments.
+    pub tokens: Vec<usize>,
+}
+
+/// How far Ollama and the replay agree on the replies so far.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Agreement {
+    pub tokens: usize,
+    pub average: f32,
+    pub largest: f32,
+}
+
+#[derive(Debug)]
+pub struct Viewer {
+    models: Vec<ModelInfo>,
+    chosen: Option<String>,
+    anatomy: Option<Arc<Anatomy>>,
+    /// Handed to the brain once.
+    layout: Option<Layout>,
+    area: Arc<Vec<Area>>,
+    doing: Doing,
+    progress: Option<f32>,
+    status: String,
+    note: Option<&'static str>,
+
+    moments: Vec<Arc<Moment>>,
+    turns: Vec<Turn>,
+    serial: u64,
+    chat: u32,
+    /// Where the latest question begins, and whether it was read to its end.
+    mark: usize,
+    read: bool,
+
+    current: usize,
+    playing: bool,
+    beat: u64,
+    calm: bool,
+    head: Option<usize>,
+    unit: Option<usize>,
+    pub draft: String,
+}
+
+impl Viewer {
+    pub fn new(calm: bool, chat: u32) -> Self {
+        Self {
+            models: Vec::new(),
+            chosen: None,
+            anatomy: None,
+            layout: None,
+            area: Arc::default(),
+            doing: Doing::Nothing,
+            progress: None,
+            status: "Looking for your models…".into(),
+            note: None,
+            moments: Vec::new(),
+            turns: Vec::new(),
+            serial: 0,
+            chat,
+            mark: 0,
+            read: false,
+            current: 0,
+            playing: false,
+            beat: 0,
+            calm,
+            head: None,
+            unit: None,
+            draft: String::new(),
+        }
+    }
+
+    // Models
+
+    /// Takes the list and opens the wanted model, or the first that is ready.
+    pub fn list(&mut self, models: Vec<ModelInfo>, wanted: Option<&str>) -> Vec<Request> {
+        let ready = |m: &&ModelInfo| m.readiness == Readiness::Ready;
+        let first = models.iter().find(|m| Some(m.name.as_str()) == wanted);
+        let first = first.or_else(|| models.iter().find(ready));
+        let first = first.or(models.first()).cloned();
+        self.models = models;
+        let Some(first) = first else {
+            self.status = "Ollama has no models yet. Get one with: ollama pull llama3.1:8b".into();
+            return Vec::new();
+        };
+        self.chosen = Some(first.name.clone());
+        match first.readiness {
+            Readiness::Ready => {
+                self.doing = Doing::Opening;
+                self.status = format!("Opening {}…", first.name);
+                vec![Request::Open(first.name)]
+            }
+            Readiness::NeedsSetup(_) => {
+                self.status = format!("{} needs to be set up first.", first.name);
+                Vec::new()
+            }
+            Readiness::Unsupported(reason) => {
+                self.status = format!("{} cannot be shown: {reason}.", first.name);
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn models(&self) -> &[ModelInfo] {
+        &self.models
+    }
+
+    pub fn chosen(&self) -> Option<&ModelInfo> {
+        let name = self.chosen.as_ref()?;
+        self.models.iter().find(|m| m.name == *name)
+    }
+
+    pub fn anatomy(&self) -> Option<&Arc<Anatomy>> {
+        self.anatomy.as_ref()
+    }
+
+    pub fn take_layout(&mut self) -> Option<Layout> {
+        self.layout.take()
+    }
+
+    pub fn set_up(&mut self) -> Vec<Request> {
+        match self.chosen() {
+            Some(model) if self.doing == Doing::Nothing => {
+                let name = model.name.clone();
+                self.doing = Doing::SettingUp;
+                self.progress = Some(0.0);
+                self.status = "Starting…".into();
+                vec![Request::Setup(name)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    // The conversation
+
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    pub fn warn(&mut self, message: &str) {
+        self.status = message.into();
+    }
+
+    pub fn progress(&self) -> Option<f32> {
+        self.progress
+    }
+
+    pub fn busy(&self) -> bool {
+        self.doing != Doing::Nothing
+    }
+
+    pub fn answering(&self) -> bool {
+        self.doing == Doing::Answering
+    }
+
+    /// The model is loaded and waits for a message.
+    pub fn can_ask(&self) -> bool {
+        self.doing == Doing::Nothing && self.anatomy.is_some()
+    }
+
+    /// Sends what is typed, or stops the reply.
+    pub fn submit(&mut self) -> Vec<Request> {
+        if self.answering() {
+            self.end("Stopped.".into());
+            return vec![Request::Stop];
+        }
+        if !self.can_ask() || self.draft.trim().is_empty() {
+            return Vec::new();
+        }
+        let text = std::mem::take(&mut self.draft);
+        self.ask(text)
+    }
+
+    pub fn ask(&mut self, text: String) -> Vec<Request> {
+        let Some(model) = self.chosen.clone().filter(|_| self.can_ask()) else {
+            return Vec::new();
+        };
+        self.doing = Doing::Answering;
+        self.mark = self.moments.len();
+        self.read = false;
+        self.note = None;
+        self.status = "Reading your message…".into();
+        vec![Request::Ask(Ask {
+            model,
+            chat: self.chat,
+            text,
+        })]
+    }
+
+    /// Forgets the conversation.
+    pub fn start_over(&mut self) {
+        if self.busy() {
+            return;
+        }
+        self.chat = self.chat.wrapping_add(1);
+        self.cut(0);
+        self.status = "Say something to the model.".into();
+    }
+
+    pub fn hear(&mut self, update: Update) -> Vec<Request> {
+        match update {
+            Update::Status(status) => {
+                self.status = status;
+            }
+            Update::Progress(part) => self.progress = Some(part),
+            Update::Anatomy {
+                anatomy,
+                area,
+                choosy,
+            } => {
+                self.layout = Some(Layout {
+                    shape: shape(&anatomy),
+                    area: area.clone(),
+                    choosy,
+                });
+                self.area = Arc::new(area);
+                self.anatomy = Some(Arc::new(anatomy));
+            }
+            Update::Ready => {
+                let set_up = self.doing == Doing::SettingUp;
+                self.doing = Doing::Nothing;
+                self.progress = None;
+                self.status = "Ready. Say something to the model.".into();
+                if set_up {
+                    return vec![Request::Reload];
+                }
+            }
+            Update::Restarted => {
+                self.cut(0);
+                self.mark = 0;
+                self.note = Some("The chat no longer fit in 4,096 tokens, so it started over.");
+            }
+            Update::Moment(moment) => self.add(moment),
+            Update::Done { speed, cut } => {
+                let mut status = format!("Ollama wrote {speed:.0} tokens a second.");
+                if cut {
+                    status += " It stopped at the 250-token limit.";
+                }
+                if let Some(note) = self.note.take() {
+                    status = format!("{status} {note}");
+                }
+                self.end(status);
+            }
+            Update::Failed(reason) => self.end(format!("That did not work: {reason}.")),
+        }
+        Vec::new()
+    }
+
+    /// The connection to the server is gone.
+    pub fn lost(&mut self, reason: &str) {
+        if self.busy() {
+            self.end(format!(
+                "The connection to Synapse Scope was lost ({reason}). Is its window still open?"
+            ));
+        }
+    }
+
+    fn end(&mut self, status: String) {
+        if self.answering() && !self.read {
+            // The model has forgotten a message that it did not finish reading.
+            self.cut(self.mark);
+        }
+        self.doing = Doing::Nothing;
+        self.progress = None;
+        self.status = status;
+    }
+
+    fn add(&mut self, moment: Moment) {
+        let index = self.moments.len();
+        let speaker = match moment.role {
+            FrameRole::User => Some(Speaker::You),
+            FrameRole::Reply => Some(Speaker::Model),
+            FrameRole::ReplyStart => {
+                self.read = true;
+                self.status = "Replying…".into();
+                None
+            }
+        };
+        self.moments.push(Arc::new(moment));
+        if let Some(old) = index.checked_sub(DETAILED) {
+            let old = &mut self.moments[old];
+            *old = Arc::new(Moment {
+                activations: Vec::new(),
+                heads: Vec::new(),
+                attention: Vec::new(),
+                looks: Vec::new(),
+                ..(**old).clone()
+            });
+        }
+        if let Some(speaker) = speaker {
+            let same = |t: &&mut Turn| t.speaker == speaker && t.tokens[0] >= self.mark;
+            match self.turns.last_mut().filter(same) {
+                Some(turn) => turn.tokens.push(index),
+                None => {
+                    self.serial += 1;
+                    self.turns.push(Turn {
+                        serial: self.serial,
+                        speaker,
+                        tokens: vec![index],
+                    });
+                }
+            }
+        }
+        if index == self.mark {
+            self.playing = !self.calm;
+            self.go(index);
+        }
+    }
+
+    fn cut(&mut self, length: usize) {
+        self.moments.truncate(length);
+        for turn in &mut self.turns {
+            turn.tokens.retain(|&t| t < length);
+        }
+        self.turns.retain(|t| !t.tokens.is_empty());
+        self.go(self.current);
+    }
+
+    pub fn turns(&self) -> &[Turn] {
+        &self.turns
+    }
+
+    // Playback
+
+    pub fn moment(&self) -> Option<&Arc<Moment>> {
+        self.moments.get(self.current)
+    }
+
+    pub fn moment_at(&self, index: usize) -> Option<&Arc<Moment>> {
+        self.moments.get(index)
+    }
+
+    pub fn length(&self) -> usize {
+        self.moments.len()
+    }
+
+    pub fn current(&self) -> usize {
+        self.current
+    }
+
+    pub fn beat(&self) -> u64 {
+        self.beat
+    }
+
+    pub fn playing(&self) -> bool {
+        self.playing
+    }
+
+    fn go(&mut self, index: usize) {
+        self.current = index.min(self.moments.len().saturating_sub(1));
+        self.beat += 1;
+    }
+
+    pub fn jump(&mut self, index: usize) {
+        self.playing = false;
+        self.go(index);
+    }
+
+    pub fn step(&mut self, by: isize) {
+        self.jump(self.current.saturating_add_signed(by));
+    }
+
+    pub fn toggle_play(&mut self) {
+        let at_end = self.current + 1 >= self.moments.len();
+        if !self.playing && at_end && !self.answering() {
+            self.go(0);
+        }
+        self.playing = !self.playing;
+        self.beat += 1;
+    }
+
+    pub fn can_advance(&self) -> bool {
+        self.playing && (self.current + 1 < self.moments.len() || !self.answering())
+    }
+
+    pub fn advance(&mut self) {
+        if self.current + 1 < self.moments.len() {
+            self.go(self.current + 1);
+        } else if !self.answering() {
+            self.playing = false;
+            self.beat += 1;
+        }
+    }
+
+    // What the panels show
+
+    pub fn head(&self) -> Option<usize> {
+        self.head
+    }
+
+    pub fn select_head(&mut self, head: Option<usize>) {
+        self.head = head;
+    }
+
+    pub fn unit(&self) -> Option<usize> {
+        self.unit
+    }
+
+    pub fn select_unit(&mut self, unit: usize) {
+        self.unit = Some(unit);
+    }
+
+    pub fn area_of(&self, unit: usize) -> Area {
+        self.area.get(unit).copied().unwrap_or(Area::General)
+    }
+
+    pub fn activation(&self, unit: usize) -> Option<i8> {
+        self.moment()?.activations.get(unit).copied()
+    }
+
+    /// How brightly each earlier token is lit by attention, and the share that goes to formatting
+    /// marks, which are not shown.
+    pub fn attention(&self) -> (Vec<f32>, f32) {
+        let Some(moment) = self.moment() else {
+            return Default::default();
+        };
+        let mut shares = vec![0f32; moment.position as usize + 1];
+        match self.head {
+            None => shares.clone_from(&moment.attention),
+            Some(head) => {
+                let looks = moment.looks.chunks(LOOKS).nth(head).unwrap_or_default();
+                for &(position, share) in looks {
+                    if let Some(own) = shares.get_mut(position as usize) {
+                        *own = share;
+                    }
+                }
+            }
+        }
+        let earlier = self.moments.iter().take(self.current + 1);
+        let mut light: Vec<f32> = earlier
+            .map(|m| match m.role {
+                FrameRole::ReplyStart => 0.0,
+                _ => shares.get(m.position as usize).copied().unwrap_or(0.0),
+            })
+            .collect();
+        let (seen, total): (f32, f32) = (light.iter().sum(), shares.iter().sum());
+        let largest = light.iter().take(self.current).copied().fold(0.0, f32::max);
+        for l in &mut light {
+            *l = if largest > 0.0 { *l / largest } else { 0.0 };
+        }
+        let hidden = if total > 0.0 { 1.0 - seen / total } else { 0.0 };
+        (light, hidden.clamp(0.0, 1.0))
+    }
+
+    /// Each area's mean strength on this token, as a multiple of its own average.
+    pub fn area_levels(&self) -> [f32; 7] {
+        let (mut sums, mut counts) = ([0f32; 7], [0f32; 7]);
+        let (Some(moment), Some(anatomy)) = (self.moment(), &self.anatomy) else {
+            return sums;
+        };
+        for (&stored, &area) in moment.activations.iter().zip(&*self.area) {
+            sums[area as usize] += decode_strength(stored);
+            counts[area as usize] += 1.0;
+        }
+        std::array::from_fn(|a| sums[a] / counts[a].max(1.0) / anatomy.base[a].max(1e-6))
+    }
+
+    /// The units furthest above their own usual level on this token.
+    pub fn strongest(&self, count: usize) -> Vec<(usize, i8)> {
+        let mut best: Vec<(usize, i8)> = Vec::with_capacity(count + 1);
+        for (index, &stored) in self
+            .moment()
+            .iter()
+            .flat_map(|m| &m.activations)
+            .enumerate()
+        {
+            let size = stored.unsigned_abs();
+            if size == 0 || best.len() == count && best[count - 1].1.unsigned_abs() >= size {
+                continue;
+            }
+            let at = best.partition_point(|b| b.1.unsigned_abs() >= size);
+            best.insert(at, (index, stored));
+            best.truncate(count);
+        }
+        best
+    }
+
+    /// The tokens in this conversation on which a unit was strongest.
+    pub fn fires_on(&self, unit: usize) -> Vec<String> {
+        let shown = self
+            .moments
+            .iter()
+            .filter(|m| m.role != FrameRole::ReplyStart);
+        let mut found: Vec<(u8, &str)> = shown
+            .filter_map(|m| {
+                let stored = *m.activations.get(unit)?;
+                (decode_strength(stored) > 2.0).then_some((stored.unsigned_abs(), m.text.as_str()))
+            })
+            .collect();
+        found.sort_by_key(|&(size, _)| std::cmp::Reverse(size));
+        found.iter().take(6).map(|(_, t)| t.to_string()).collect()
+    }
+
+    /// The token that came after the current one, if it is known.
+    pub fn next_word(&self) -> Option<&str> {
+        let next = self.moments.get(self.current + 1)?;
+        (next.role == FrameRole::Reply).then_some(next.text.as_str())
+    }
+
+    pub fn agreement(&self) -> Agreement {
+        let gaps = self.moments.iter().filter_map(|m| m.chance);
+        let gaps = gaps.map(|(ollama, replay)| (ollama - replay).abs());
+        let mut found = Agreement::default();
+        for gap in gaps {
+            found.tokens += 1;
+            found.average += gap;
+            found.largest = found.largest.max(gap);
+        }
+        found.average /= found.tokens.max(1) as f32;
+        found
+    }
+}
+
+pub fn shape(anatomy: &Anatomy) -> Shape {
+    Shape {
+        layers: anatomy.layers as usize,
+        units: anatomy.units as usize,
+        heads: anatomy.heads as usize,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use synapse_protocol::local::Unit;
+
+    fn info(name: &str, readiness: Readiness) -> ModelInfo {
+        ModelInfo {
+            name: name.into(),
+            parameters: "8.0B".into(),
+            quantization: "Q4_K_M".into(),
+            readiness,
+        }
+    }
+
+    fn anatomy() -> Update {
+        Update::Anatomy {
+            anatomy: Anatomy {
+                name: "b".into(),
+                layers: 1,
+                unit: Unit::Neuron,
+                units: 3,
+                heads: 2,
+                attends: vec![true],
+                base: [0.5; 7],
+                score: (24, 24),
+                newer: false,
+            },
+            area: vec![Area::Code, Area::Places, Area::General],
+            choosy: vec![1, 2, 3],
+        }
+    }
+
+    fn moment(text: &str, role: FrameRole, position: u32) -> Update {
+        let mut attention = vec![0.0; position as usize + 1];
+        attention[0] = 0.75;
+        attention[position as usize] += 0.25;
+        let mut looks = vec![(0, 0.0); 2 * LOOKS];
+        looks[LOOKS] = (position, 1.0);
+        Update::Moment(Moment {
+            text: text.into(),
+            role,
+            position,
+            chance: (role == FrameRole::Reply).then_some((0.9, 0.8)),
+            next: Vec::new(),
+            next_from_ollama: false,
+            activations: vec![127, -50, 0],
+            heads: vec![85; 2],
+            attention,
+            looks,
+        })
+    }
+
+    /// A page with model "b" open.
+    fn opened() -> Viewer {
+        let mut viewer = Viewer::new(false, 1);
+        let models = vec![
+            info("a", Readiness::NeedsSetup(5)),
+            info("b", Readiness::Ready),
+        ];
+        assert_eq!(viewer.list(models, None), [Request::Open("b".into())]);
+        assert!(!viewer.can_ask());
+        viewer.hear(anatomy());
+        viewer.hear(Update::Ready);
+        assert!(viewer.can_ask());
+        viewer
+    }
+
+    #[test]
+    fn a_question_is_read_and_answered() {
+        let mut viewer = opened();
+        viewer.draft = "hi".into();
+        assert!(matches!(viewer.submit()[..], [Request::Ask(_)]));
+        assert!(viewer.ask("again".into()).is_empty());
+        viewer.hear(moment("hi", FrameRole::User, 2));
+        viewer.hear(moment("", FrameRole::ReplyStart, 5));
+        viewer.hear(moment("Hello", FrameRole::Reply, 6));
+        viewer.hear(Update::Done {
+            speed: 40.0,
+            cut: false,
+        });
+        assert!(viewer.can_ask());
+        assert_eq!(viewer.turns().len(), 2);
+        assert_eq!(viewer.strongest(5), [(0, 127), (1, -50)]);
+        let agreement = viewer.agreement();
+        assert_eq!(agreement.tokens, 1);
+        assert!((agreement.largest - 0.1).abs() < 1e-6);
+        // Position 0 is a formatting mark, so its share is hidden.
+        viewer.jump(2);
+        let (light, hidden) = viewer.attention();
+        assert_eq!((light.len(), hidden), (3, 0.75));
+        viewer.select_head(Some(1));
+        assert_eq!(viewer.attention().1, 0.0);
+        // A second question starts new turns.
+        viewer.ask("more".into());
+        viewer.hear(moment("more", FrameRole::User, 9));
+        assert_eq!(viewer.turns().len(), 3);
+    }
+
+    #[test]
+    fn stopping_early_leaves_nothing_behind() {
+        let mut viewer = opened();
+        viewer.ask("hi".into());
+        viewer.hear(moment("hi", FrameRole::User, 2));
+        assert_eq!(viewer.submit(), [Request::Stop]);
+        assert_eq!((viewer.length(), viewer.turns().len()), (0, 0));
+        assert!(viewer.can_ask());
+        // Stopping during the reply keeps what was said.
+        viewer.ask("hi".into());
+        viewer.hear(moment("hi", FrameRole::User, 2));
+        viewer.hear(moment("", FrameRole::ReplyStart, 5));
+        viewer.submit();
+        assert_eq!(viewer.length(), 2);
+        viewer.start_over();
+        assert_eq!(viewer.length(), 0);
+    }
+
+    #[test]
+    fn setting_up_shows_progress_and_reloads() {
+        let mut viewer = Viewer::new(false, 1);
+        let models = vec![info("a", Readiness::NeedsSetup(5))];
+        assert!(viewer.list(models, None).is_empty());
+        assert_eq!(viewer.set_up(), [Request::Setup("a".into())]);
+        assert!(viewer.set_up().is_empty());
+        viewer.hear(Update::Progress(0.5));
+        assert_eq!(viewer.progress(), Some(0.5));
+        assert_eq!(viewer.hear(Update::Ready), [Request::Reload]);
+        viewer.set_up();
+        viewer.hear(Update::Failed("no space".into()));
+        assert!(viewer.status().contains("no space") && !viewer.busy());
+    }
+
+    #[test]
+    fn every_control_works_with_nothing_to_show() {
+        let mut viewer = Viewer::new(true, 1);
+        assert!(viewer.list(Vec::new(), Some("x")).is_empty());
+        assert!(viewer.submit().is_empty() && viewer.set_up().is_empty());
+        viewer.toggle_play();
+        viewer.advance();
+        viewer.step(-1);
+        viewer.step(5);
+        viewer.start_over();
+        viewer.select_unit(9);
+        assert!(viewer.strongest(5).is_empty() && viewer.fires_on(9).is_empty());
+        assert_eq!(viewer.attention(), (Vec::new(), 0.0));
+        assert_eq!(viewer.area_levels(), [0.0; 7]);
+        viewer.lost("gone");
+    }
+
+    #[test]
+    fn old_tokens_lose_their_details_but_not_their_words() {
+        let mut viewer = opened();
+        viewer.ask("hi".into());
+        viewer.hear(moment("", FrameRole::ReplyStart, 0));
+        for i in 1..=DETAILED as u32 {
+            viewer.hear(moment("w", FrameRole::Reply, i));
+        }
+        assert!(viewer.moment_at(0).unwrap().activations.is_empty());
+        assert!(!viewer.moment_at(1).unwrap().activations.is_empty());
+        assert_eq!(viewer.moment_at(1).unwrap().text, "w");
+    }
+}

@@ -1,0 +1,8 @@
+[build]
+dist = "../../dist-local/page"
+public_url = "./"
+
+[[hooks]]
+stage = "post_build"
+command = "cargo"
+command_arguments = ["xtask", "finish-page", "--without-model"]

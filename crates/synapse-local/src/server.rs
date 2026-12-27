@@ -1,0 +1,336 @@
+//! Serves the page and its updates, to this computer only.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use synapse_protocol::local::{self, Ask, ModelInfo, Readiness, Update};
+
+use crate::chat::{Session, anatomy};
+use crate::lesson;
+use crate::llama::Llama;
+use crate::ollama::{Ollama, Tag};
+use crate::shelf::Shelf;
+
+const LONGEST_BODY: usize = 1 << 20;
+
+pub struct Server {
+    page: PathBuf,
+    shelf: Shelf,
+    ollama: Ollama,
+    port: u16,
+    /// One thing at a time: there is one processor to share.
+    session: Mutex<Option<Session>>,
+    llama: Mutex<Option<Arc<Llama>>>,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    model: String,
+}
+
+impl Server {
+    pub fn new(page: PathBuf, shelf: Shelf, ollama: Ollama, port: u16) -> Self {
+        Self {
+            page,
+            shelf,
+            ollama,
+            port,
+            session: Mutex::new(None),
+            llama: Mutex::new(None),
+        }
+    }
+
+    pub fn run(self, listener: &TcpListener) {
+        let server = Arc::new(self);
+        for stream in listener.incoming().flatten() {
+            let server = server.clone();
+            // An error here means that the browser hung up.
+            std::thread::spawn(move || {
+                let _ = server.answer(&stream);
+            });
+        }
+    }
+
+    fn answer(&self, stream: &TcpStream) -> Result<()> {
+        stream.set_nodelay(true)?;
+        let mut reader = BufReader::new(stream);
+        let request = Request::read(&mut reader)?;
+        // Other websites must not reach this through the browser.
+        if !self.is_own(&request) {
+            return reply(stream, "403 Forbidden", "text/plain", b"not allowed");
+        }
+        match (request.method.as_str(), request.path.as_str()) {
+            ("GET", "/api/models") => match self.models() {
+                Ok(models) => {
+                    let body = serde_json::to_vec(&models)?;
+                    reply(stream, "200 OK", "application/json", &body)
+                }
+                Err(error) => {
+                    // The details are for developers. The first line says what to do.
+                    let reason = format!("{error}.");
+                    reply(stream, "502 Bad Gateway", "text/plain", reason.as_bytes())
+                }
+            },
+            ("POST", path) => {
+                let mut out = stream;
+                write!(
+                    out,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+                )?;
+                let mut tell = |update: Update| -> Result<()> {
+                    let bytes = local::write(&update)?;
+                    (&mut out).write_all(&bytes)?;
+                    Ok(out.flush()?)
+                };
+                let result = match path {
+                    "/api/open" => self.open(&serde_json::from_slice(&request.body)?, &mut tell),
+                    "/api/setup" => self.setup(&serde_json::from_slice(&request.body)?, &mut tell),
+                    "/api/ask" => self.ask(&serde_json::from_slice(&request.body)?, &mut tell),
+                    _ => bail!("no such address"),
+                };
+                match result {
+                    Ok(()) => Ok(()),
+                    // If the page hung up, this fails as well, and nobody minds.
+                    Err(error) => tell(Update::Failed(format!("{error:#}"))),
+                }
+            }
+            ("GET", path) => self.file(stream, path),
+            _ => reply(
+                stream,
+                "405 Method Not Allowed",
+                "text/plain",
+                b"not allowed",
+            ),
+        }
+    }
+
+    fn is_own(&self, request: &Request) -> bool {
+        let hosts = ["127.0.0.1", "localhost"].map(|h| format!("{h}:{}", self.port));
+        let own = |host: &str| hosts.iter().any(|h| h == host);
+        let origin = request.origin.as_deref();
+        own(&request.host) && origin.is_none_or(|o| o.strip_prefix("http://").is_some_and(own))
+    }
+
+    fn file(&self, stream: &TcpStream, path: &str) -> Result<()> {
+        let path = path.trim_start_matches('/');
+        let path = Path::new(if path.is_empty() { "index.html" } else { path });
+        let inside = path.components().all(|c| matches!(c, Component::Normal(_)));
+        let body = match inside {
+            true => std::fs::read(self.page.join(path)).ok(),
+            false => None,
+        };
+        let Some(body) = body else {
+            return reply(stream, "404 Not Found", "text/plain", b"not found");
+        };
+        let kind = match path.extension().and_then(|e| e.to_str()) {
+            Some("html") => "text/html; charset=utf-8",
+            Some("js") => "text/javascript",
+            Some("css") => "text/css",
+            Some("wasm") => "application/wasm",
+            Some("svg") => "image/svg+xml",
+            Some("woff2") => "font/woff2",
+            _ => "application/octet-stream",
+        };
+        reply(stream, "200 OK", kind, &body)
+    }
+
+    fn models(&self) -> Result<Vec<ModelInfo>> {
+        let info = |tag: Tag| {
+            let readiness = self.readiness(&tag);
+            ModelInfo {
+                readiness: readiness.unwrap_or_else(|e| Readiness::Unsupported(e.to_string())),
+                name: tag.name,
+                parameters: tag.details.parameter_size,
+                quantization: tag.details.quantization_level,
+            }
+        };
+        let mut tags = self.ollama.models()?;
+        // The page opens the first one, so the quickest to load goes first.
+        tags.sort_by_key(|tag| tag.size);
+        Ok(tags.into_iter().map(info).collect())
+    }
+
+    fn readiness(&self, tag: &Tag) -> Result<Readiness> {
+        if let Ok(lesson) = self.shelf.load(&tag.digest)
+            && self.shelf.weights(&lesson.about.file).exists()
+        {
+            return Ok(Readiness::Ready);
+        }
+        let card = self.ollama.card(&tag.name)?;
+        if !card.chats {
+            return Ok(Readiness::Unsupported("it does not chat".into()));
+        }
+        let here = self.shelf.weights(&card.file).exists();
+        Ok(Readiness::NeedsSetup(if here { 0 } else { tag.size }))
+    }
+
+    fn setup(&self, choice: &Choice, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        *session = None; // makes room
+        let mut said = String::new();
+        lesson::learn(
+            &self.shelf,
+            &self.ollama,
+            &choice.model,
+            &mut |what, part| {
+                if said != what {
+                    said = what.into();
+                    tell(Update::Status(format!("{what}…")))?;
+                }
+                tell(Update::Progress(part))
+            },
+        )?;
+        tell(Update::Ready)
+    }
+
+    fn llama(&self) -> Result<Arc<Llama>> {
+        let mut llama = self.llama.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(llama) = &*llama {
+            return Ok(llama.clone());
+        }
+        let loaded = Arc::new(Llama::load(&self.shelf.engine())?);
+        *llama = Some(loaded.clone());
+        Ok(loaded)
+    }
+
+    /// Shows a model's anatomy, and loads it.
+    fn open(&self, choice: &Choice, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let tags = self.ollama.models()?;
+        let tag = tags.iter().find(|t| t.name == choice.model);
+        let tag = tag.with_context(|| format!("Ollama has no model called {}", choice.model))?;
+        let known = self.shelf.load(&tag.digest);
+        let lesson = known.with_context(|| format!("{} is not set up", choice.model))?;
+        let file = self.ollama.card(&choice.model)?.file;
+        tell(anatomy(&choice.model, &lesson, &file))?;
+        if session.as_ref().is_none_or(|s| s.name != choice.model) {
+            *session = None; // frees the memory first
+            tell(Update::Status(format!("Loading {}…", choice.model)))?;
+            let (replay, lesson) = lesson::open(&self.shelf, &self.llama()?, &tag.digest)?;
+            *session = Some(Session::new(choice.model.clone(), replay, lesson)?);
+        }
+        tell(Update::Ready)
+    }
+
+    fn ask(&self, ask: &Ask, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {
+        let ready = {
+            let session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+            session.as_ref().is_some_and(|s| s.name == ask.model)
+        };
+        if !ready {
+            // The server was started again since the page was opened, or another page changed it.
+            let model = ask.model.clone();
+            self.open(&Choice { model }, &mut |update| match update {
+                Update::Ready | Update::Anatomy { .. } => Ok(()),
+                update => tell(update),
+            })?;
+        }
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = session.as_mut().context("no model is loaded")?;
+        ensure!(!ask.text.trim().is_empty(), "the message is empty");
+        session.ask(&self.ollama, ask.chat, &ask.text, tell)
+    }
+}
+
+struct Request {
+    method: String,
+    path: String,
+    host: String,
+    origin: Option<String>,
+    body: Vec<u8>,
+}
+
+impl Request {
+    fn read(reader: &mut impl BufRead) -> Result<Self> {
+        // Nobody sends more than this before the body.
+        let mut head = reader.take(16 << 10);
+        let mut line = String::new();
+        head.read_line(&mut line)?;
+        let mut words = line.split_whitespace();
+        let (Some(method), Some(path)) = (words.next(), words.next()) else {
+            bail!("not a request");
+        };
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        let mut request = Self {
+            method: method.into(),
+            path: path.into(),
+            host: String::new(),
+            origin: None,
+            body: Vec::new(),
+        };
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            ensure!(head.read_line(&mut line)? > 0, "the request ends early");
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            let Some((name, value)) = line.split_once(':') else {
+                continue;
+            };
+            let value = value.trim();
+            match name.to_ascii_lowercase().as_str() {
+                "host" => request.host = value.into(),
+                "origin" => request.origin = Some(value.into()),
+                "content-length" => length = value.parse()?,
+                _ => {}
+            }
+        }
+        ensure!(length <= LONGEST_BODY, "the request is too long");
+        request.body = vec![0; length];
+        head.into_inner().read_exact(&mut request.body)?;
+        Ok(request)
+    }
+}
+
+fn reply(mut stream: &TcpStream, status: &str, kind: &str, body: &[u8]) -> Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    Ok(stream.write_all(body)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server() -> Server {
+        let nowhere = PathBuf::from("no-such-folder");
+        let shelf = Shelf::new(&nowhere);
+        Server::new(nowhere, shelf, Ollama::new("127.0.0.1:1"), 7878)
+    }
+
+    #[test]
+    fn only_the_page_itself_is_answered() {
+        let request = |head: &str| Request::read(&mut head.as_bytes()).unwrap();
+        let ask = |host, origin| {
+            let head = format!("POST /api/ask HTTP/1.1\r\nHost: {host}\r\n{origin}\r\n");
+            server().is_own(&request(&head))
+        };
+        assert!(ask("127.0.0.1:7878", ""));
+        assert!(ask("localhost:7878", "Origin: http://localhost:7878\r\n"));
+        assert!(!ask("127.0.0.1:7878", "Origin: https://example.com\r\n"));
+        assert!(!ask("example.com:7878", ""));
+        assert!(!ask("", ""));
+    }
+
+    #[test]
+    fn requests_are_read_with_their_body() {
+        let text = "POST /a?b HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhi";
+        let request = Request::read(&mut text.as_bytes()).unwrap();
+        assert_eq!(
+            (request.path.as_str(), request.body.as_slice()),
+            ("/a", &b"hi"[..])
+        );
+        let long = "POST /a HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n";
+        assert!(Request::read(&mut long.as_bytes()).is_err());
+        assert!(Request::read(&mut "".as_bytes()).is_err());
+    }
+}

@@ -5,24 +5,57 @@
 
 use std::f64::consts::PI;
 
-use synapse_core::dims::{ALL_HEADS, ALL_NEURONS, HEADS, LAYERS, NEURONS};
+use synapse_core::Area;
 use synapse_core::random::Random;
-use synapse_core::{Area, AreaMap, NeuronId};
 
-/// Every neuron and every head.
-pub const POINTS: usize = ALL_NEURONS + ALL_HEADS;
+/// How many of everything a model has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    pub layers: usize,
+    /// Neurons in each layer, or experts.
+    pub units: usize,
+    /// Attention heads in each layer.
+    pub heads: usize,
+}
+
+impl Shape {
+    pub fn all_units(self) -> usize {
+        self.layers * self.units
+    }
+
+    pub fn points(self) -> usize {
+        self.all_units() + self.layers * self.heads
+    }
+}
+
+/// What decides where each point goes.
+#[derive(Debug, Clone)]
+pub struct Layout {
+    pub shape: Shape,
+    /// Each unit's area, layer by layer.
+    pub area: Vec<Area>,
+    /// How specialized each unit is, from 0 to 255.
+    pub choosy: Vec<u8>,
+}
+
 /// As written in the reference, so that points land in the same place.
 #[expect(clippy::approx_constant)]
 const TURN: f64 = 6.2832;
 
 /// Neurons layer by layer, then heads.
-pub fn layout(map: &AreaMap) -> Vec<[f32; 3]> {
-    let mut points = vec![[0f32; 3]; POINTS];
+pub fn layout(map: &Layout) -> Vec<[f32; 3]> {
+    let Shape {
+        layers,
+        units,
+        heads,
+    } = map.shape;
+    let middle = (layers as f64 - 1.0) / 2.0;
+    let mut points = vec![[0f32; 3]; map.shape.points()];
     let mut random = Random::new(9); // so the brain always looks the same
-    for layer in 0..LAYERS {
-        let along = (layer as f64 - 14.5) / 14.5;
+    for layer in 0..layers {
+        let along = (layer as f64 - middle) / middle.max(0.5);
         let radius = (1.0 - (along * 0.93).powi(2)).sqrt() * (1.0 + 0.1 * along);
-        let neurons = layer * NEURONS..(layer + 1) * NEURONS;
+        let neurons = layer * units..(layer + 1) * units;
         for area in Area::ALL {
             let mut group: Vec<usize> = neurons.clone().filter(|&i| map.area[i] == area).collect();
             group.sort_by_key(|&i| map.choosy[i]);
@@ -44,9 +77,9 @@ pub fn layout(map: &AreaMap) -> Vec<[f32; 3]> {
                 ];
             }
         }
-        for head in 0..HEADS {
-            let angle = head as f64 / HEADS as f64 * TURN;
-            points[ALL_NEURONS + layer * HEADS + head] = [
+        for head in 0..heads {
+            let angle = head as f64 / heads as f64 * TURN;
+            points[map.shape.all_units() + layer * heads + head] = [
                 (along * 1.45) as f32,
                 (angle.sin() * 0.1 * radius) as f32,
                 (angle.cos() * 0.1 * radius) as f32,
@@ -151,11 +184,12 @@ impl View {
         }
     }
 
-    /// The neuron under a click. Brighter and nearer ones win over close neighbors.
-    pub fn pick(&self, points: &[[f32; 3]], light: &[f32], x: f64, y: f64) -> Option<NeuronId> {
+    /// The unit under a click. There is a value in `light` for each one.
+    /// Brighter and nearer ones win over close neighbors.
+    pub fn pick(&self, points: &[[f32; 3]], light: &[f32], x: f64, y: f64) -> Option<usize> {
         const REACH: f64 = 16.0;
         let mut best = (0.0, None);
-        for (i, (&point, &light)) in points.iter().zip(light).take(ALL_NEURONS).enumerate() {
+        for (i, (&point, &light)) in points.iter().zip(light).enumerate() {
             let at = self.project(point);
             let distance = (at.x - x).hypot(at.y - y);
             if distance < REACH {
@@ -166,7 +200,7 @@ impl View {
                 }
             }
         }
-        best.1.and_then(NeuronId::from_index)
+        best.1
     }
 }
 
@@ -174,11 +208,40 @@ impl View {
 mod tests {
     use super::*;
 
+    fn small_model() -> Layout {
+        let map = include_str!("../../../assets/area-map.json");
+        let map = synapse_core::AreaMap::from_json(map).unwrap();
+        Layout {
+            shape: Shape {
+                layers: 30,
+                units: 1536,
+                heads: 9,
+            },
+            area: map.area,
+            choosy: map.choosy,
+        }
+    }
+
+    #[test]
+    fn a_model_of_one_layer_has_a_shape() {
+        let shape = Shape {
+            layers: 1,
+            units: 3,
+            heads: 2,
+        };
+        let layout = layout(&Layout {
+            shape,
+            area: vec![Area::General; 3],
+            choosy: vec![0; 3],
+        });
+        assert_eq!(layout.len(), 5);
+        assert!(layout.iter().flatten().all(|v| v.is_finite()));
+    }
+
     /// Expected values come from running `layout`, `view` and `project` in reference/site/app.js.
     #[test]
     fn points_land_where_the_reference_puts_them() {
-        let map = AreaMap::from_json(include_str!("../../../assets/area-map.json")).unwrap();
-        let points = layout(&map);
+        let points = layout(&small_model());
         let view = View::new(Pose::default(), 800.0, 600.0);
         #[rustfmt::skip]
         let expected = [
@@ -207,14 +270,13 @@ mod tests {
 
     #[test]
     fn a_click_finds_the_neuron_under_it() {
-        let map = AreaMap::from_json(include_str!("../../../assets/area-map.json")).unwrap();
-        let points = layout(&map);
+        let points = layout(&small_model());
         let view = View::new(Pose::default(), 800.0, 600.0);
-        let mut light = vec![0.0; POINTS];
+        let mut light = vec![0.0; small_model().shape.all_units()];
         light[20_000] = 1.0;
         let at = view.project(points[20_000]);
         let found = view.pick(&points, &light, at.x, at.y).unwrap();
-        assert_eq!(found.index(), 20_000);
+        assert_eq!(found, 20_000);
         assert_eq!(view.pick(&points, &light, -500.0, -500.0), None);
     }
 }

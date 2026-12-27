@@ -7,9 +7,9 @@ use anyhow::{Result, ensure};
 use synapse_e2e::{Browser, Driver, Fault, Options, Site};
 
 /// For things that happen at once.
-const SOON: Duration = Duration::from_secs(10);
+const SOON: Duration = Duration::from_secs(30);
 /// For loading the model, and for a whole reply on a slow machine.
-const LONG: Duration = Duration::from_secs(120);
+const LONG: Duration = Duration::from_secs(240);
 
 const IDLE: &str = "document.querySelector('#send').textContent === 'Send'";
 /// The model is saying something right now. The recording does not count.
@@ -88,11 +88,16 @@ impl Page {
     }
 }
 
+/// Each browser needs about two processors, because these have no graphics card to use.
+fn browsers() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 7))
+}
+
 /// Room for a few browsers at a time, so that timing stays realistic.
 fn slot() -> impl Drop {
     struct Slot;
     static FREE: LazyLock<(Mutex<usize>, std::sync::Condvar)> =
-        LazyLock::new(|| (Mutex::new(7), std::sync::Condvar::new()));
+        LazyLock::new(|| (Mutex::new(browsers()), std::sync::Condvar::new()));
     impl Drop for Slot {
         fn drop(&mut self) {
             *FREE.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;

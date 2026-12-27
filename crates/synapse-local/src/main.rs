@@ -1,0 +1,167 @@
+//! Shows what happens inside the models that Ollama runs on this computer.
+
+mod chat;
+mod lesson;
+mod llama;
+mod ollama;
+mod replay;
+mod server;
+mod shelf;
+
+use std::io::Write;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand};
+
+use chat::Session;
+use llama::Llama;
+use ollama::Ollama;
+use server::Server;
+use shelf::Shelf;
+use synapse_protocol::local::Update;
+
+#[derive(Parser)]
+#[command(about, version)]
+struct Args {
+    /// Where downloaded weights and area maps are kept.
+    #[arg(long, default_value = "models/local", global = true)]
+    data: PathBuf,
+    /// Where Ollama answers.
+    #[arg(long, default_value = "127.0.0.1:11434", global = true)]
+    ollama: String,
+    #[command(subcommand)]
+    task: Option<Task>,
+    #[arg(long, default_value_t = 7878)]
+    port: u16,
+    /// The built page.
+    #[arg(long, default_value = "dist-local/page")]
+    page: PathBuf,
+    /// Do not open a browser.
+    #[arg(long)]
+    quiet: bool,
+}
+
+#[derive(Subcommand)]
+enum Task {
+    /// Get a model's weights and learn its areas. The page can do this too.
+    Setup { models: Vec<String> },
+    /// Chat without the page, and compare Ollama's probabilities with the replay's.
+    Check { models: Vec<String> },
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let shelf = Shelf::new(&args.data);
+    let ollama = Ollama::new(&args.ollama);
+    if let Some(Task::Check { models }) = args.task {
+        for model in models {
+            check(&shelf, &ollama, &model)?;
+        }
+        return Ok(());
+    }
+    if let Some(Task::Setup { models }) = args.task {
+        for model in models {
+            println!("{model}");
+            let mut said = String::new();
+            lesson::learn(&shelf, &ollama, &model, &mut |what, part| {
+                let line = format!("  {what}: {:.0}%", part * 100.0);
+                if line != said {
+                    print!("\r{line}          ");
+                    std::io::stdout().flush()?;
+                    said = line;
+                }
+                Ok(())
+            })?;
+            println!("\r  Ready.                                                        ");
+        }
+        return Ok(());
+    }
+    ensure!(
+        args.page.join("index.html").exists(),
+        "the page is not built: run `cargo xtask build-local`"
+    );
+    let address = format!("http://127.0.0.1:{}", args.port);
+    let listener = match TcpListener::bind(("127.0.0.1", args.port)) {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            println!("Something already uses {address}, probably this program. Opening it.");
+            if !args.quiet {
+                open_browser(&address);
+            }
+            return Ok(());
+        }
+        Err(error) => return Err(error).context("could not start the server"),
+    };
+    println!("Synapse Scope is at {address}. Close this window to stop it.");
+    if !args.quiet {
+        open_browser(&address);
+    }
+    Server::new(args.page, shelf, ollama, args.port).run(&listener);
+    Ok(())
+}
+
+fn check(shelf: &Shelf, ollama: &Ollama, model: &str) -> Result<()> {
+    let tag = ollama.models()?.into_iter().find(|t| t.name == model);
+    let tag = tag.with_context(|| format!("Ollama has no model called {model}"))?;
+    let llama = Arc::new(Llama::load(&shelf.engine())?);
+    let (replay, lesson) = lesson::open(shelf, &llama, &tag.digest)?;
+    let (right, tests) = lesson.about.score;
+    println!("{model}: areas right in {right} of {tests} chats");
+    let mut session = Session::new(model.into(), replay, lesson)?;
+    for text in [
+        "What is 12 plus 30?",
+        "Now reply with only these: 🐋 Paris 🫎",
+    ] {
+        println!("  > {text}");
+        let start = Instant::now();
+        let mut gaps = Vec::new();
+        let mut attention: Vec<f32> = Vec::new();
+        session.ask(ollama, 1, text, &mut |update| {
+            match update {
+                Update::Moment(moment) => {
+                    attention.push(moment.attention.iter().sum());
+                    if let Some((said, replayed)) = moment.chance {
+                        let word = moment.text;
+                        println!("  {word:?}: Ollama {said:.3}, replay {replayed:.3}");
+                        gaps.push((said - replayed).abs());
+                    }
+                }
+                Update::Done { speed, .. } => println!("  Ollama: {speed:.0} tokens a second"),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        let average = gaps.iter().sum::<f32>() / gaps.len().max(1) as f32;
+        let largest = gaps.iter().copied().fold(0.0, f32::max);
+        let least = attention.iter().copied().fold(f32::INFINITY, f32::min);
+        let most = attention.iter().copied().fold(0.0, f32::max);
+        println!("  They differ by {average:.4} on average and {largest:.4} at most.");
+        println!("  Attention adds up to between {least:.4} and {most:.4}.");
+        println!(
+            "  {:.1} seconds for {} tokens",
+            start.elapsed().as_secs_f32(),
+            attention.len()
+        );
+    }
+    Ok(())
+}
+
+fn open_browser(address: &str) {
+    let opened = if cfg!(windows) {
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", address])
+            .spawn()
+    } else if cfg!(target_os = "macos") {
+        Command::new("open").arg(address).spawn()
+    } else {
+        Command::new("xdg-open").arg(address).spawn()
+    };
+    if opened.is_err() {
+        println!("Open {address} in a browser.");
+    }
+}

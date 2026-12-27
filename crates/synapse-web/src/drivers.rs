@@ -1,11 +1,11 @@
 //! "What drove this word": how much each part of the model pushed the next word.
 
 use leptos::prelude::*;
+use synapse_brain::theme::{AWAY, TOWARD, area_color};
 use synapse_core::{Area, FrameRole};
 
 use crate::client::Scope;
 use crate::text::{neuron_name, signed, word};
-use crate::theme::{AWAY, TOWARD, area_color};
 use crate::viewer::Against;
 
 fn color(push: f32) -> &'static str {

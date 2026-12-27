@@ -1,7 +1,7 @@
 //! Serves `dist/` from a sub-path, as GitHub Pages does.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,6 +30,8 @@ pub struct Site {
 struct Shared {
     root: PathBuf,
     faults: Mutex<HashMap<String, Fault>>,
+    /// Given in place of a file, by the path after the folder.
+    answers: HashMap<&'static str, Vec<u8>>,
     requests: Mutex<Vec<String>>,
 }
 
@@ -40,11 +42,26 @@ impl Site {
             root.join("index.html").exists() && root.join("model/model.json").exists(),
             "the page is not built: run `cargo xtask dist` first"
         );
+        Self::serve(root, HashMap::new())
+    }
+
+    /// The page for local models, with prepared answers in place of its server.
+    pub fn start_local(answers: HashMap<&'static str, Vec<u8>>) -> Result<Self> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist-local/page");
+        ensure!(
+            root.join("index.html").exists(),
+            "the page is not built: run `cargo xtask build-local` first"
+        );
+        Self::serve(root, answers)
+    }
+
+    fn serve(root: PathBuf, answers: HashMap<&'static str, Vec<u8>>) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}{FOLDER}", listener.local_addr()?);
         let shared = Arc::new(Shared {
             root,
             faults: Mutex::default(),
+            answers,
             requests: Mutex::default(),
         });
         let server = shared.clone();
@@ -81,13 +98,21 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Shared {
     fn answer(&self, mut stream: TcpStream) -> Result<()> {
-        let mut lines = BufReader::new(stream.try_clone()?).lines();
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let mut lines = reader.by_ref().lines();
         let request = lines.next().context("nothing was asked")??;
-        while !lines
-            .next()
-            .context("the request was cut short")??
-            .is_empty()
-        {}
+        let mut length = 0;
+        loop {
+            let line = lines.next().context("the request was cut short")??;
+            if line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse()?;
+            }
+        }
+        // Chrome reports an error if a message is left unread.
+        std::io::copy(&mut reader.take(length), &mut std::io::sink())?;
         let path = request.split(' ').nth(1).unwrap_or_default();
         lock(&self.requests).push(path.into());
 
@@ -98,7 +123,10 @@ impl Shared {
         };
         let name = path.rsplit('/').next().unwrap_or_default();
         let fault = lock(&self.faults).get(name).copied();
-        let body = file.and_then(|f| std::fs::read(self.root.join(f)).ok());
+        let body = file.and_then(|f| match self.answers.get(f) {
+            Some(answer) => Some(answer.clone()),
+            None => std::fs::read(self.root.join(f)).ok(),
+        });
         let Some(mut body) = body.filter(|_| fault != Some(Fault::Missing)) else {
             write!(
                 stream,

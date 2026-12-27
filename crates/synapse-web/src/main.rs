@@ -3,21 +3,19 @@
 mod brain;
 mod client;
 mod drivers;
-mod geometry;
 mod panels;
-mod renderer;
 mod text;
-mod theme;
 mod viewer;
 
 use std::sync::Arc;
 
 use leptos::prelude::*;
 use serde::Deserialize;
+use synapse_brain::browser::prefers_less_motion;
 use synapse_core::{AreaMap, recording};
 
-use brain::Brain;
-use client::{Scope, fetch_text, has_simd, prefers_less_motion};
+use brain::ThisBrain;
+use client::{Scope, fetch_text, has_simd};
 use drivers::WhatDroveIt;
 use panels::{Areas, Composer, Conversation, Heads, Neurons, NextWord, Transport, WhatIsReal};
 use viewer::Viewer;
@@ -56,7 +54,7 @@ fn App(map: AreaMap, meta: AreaMeta) -> impl IntoView {
                     </p>
                 </header>
                 <section class="view" aria-label="Neurons firing">
-                    <Brain scope pace/>
+                    <ThisBrain scope pace/>
                     <Transport scope pace/>
                 </section>
                 <section class="talk" aria-label="Conversation">

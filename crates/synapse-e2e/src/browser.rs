@@ -212,7 +212,9 @@ impl Browser {
         Ok(entries
             .iter()
             .filter(|e| e["level"] == "SEVERE" || e["level"] == "WARNING")
-            .map(|e| e["message"].as_str().unwrap_or_default().into())
+            .map(|e| e["message"].as_str().unwrap_or_default().to_string())
+            // Chrome's own advice about speed, which it gives where there is no graphics card.
+            .filter(|m| !m.contains("GL Driver Message (OpenGL, Performance"))
             .collect())
     }
 
@@ -235,7 +237,7 @@ impl Drop for Browser {
 fn call(method: &str, url: &str, body: &Value) -> Result<Value> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(60)))
+        .timeout_global(Some(Duration::from_secs(180)))
         .build()
         .into();
     let mut response = match method {

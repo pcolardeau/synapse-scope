@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use synapse_core::{Area, AreaMap, AskMode, DoneReason, Frame, NeuronId};
 
+pub mod local;
 mod transfer;
 pub use transfer::{from_js, to_js};
 

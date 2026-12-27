@@ -16,3 +16,7 @@ Hanken Grotesk
   Copyright 2021 The Hanken Grotesk Project Authors. SIL Open Font License 1.1.
   https://github.com/marcologous/hanken-grotesk
   The license is in crates/synapse-web/fonts/OFL.txt.
+
+llama.cpp
+  The version for local models downloads it, and does not include it. MIT License.
+  https://github.com/ggml-org/llama.cpp

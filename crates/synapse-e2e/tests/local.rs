@@ -1,0 +1,140 @@
+//! The built page for local models in Chrome, with a prepared server. Run with
+//! `cargo xtask browser-test`.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use anyhow::{Result, ensure};
+use synapse_core::{Area, FrameRole};
+use synapse_e2e::{Driver, Options, Site};
+use synapse_protocol::local::{Anatomy, LOOKS, ModelInfo, Moment, Readiness, Unit, Update, write};
+
+const SOON: Duration = Duration::from_secs(60);
+const LAYERS: usize = 3;
+const UNITS: usize = 100;
+const HEADS: usize = 4;
+
+fn stream(updates: &[Update]) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    for update in updates {
+        bytes.extend(write(update)?);
+    }
+    Ok(bytes)
+}
+
+fn moment(text: &str, role: FrameRole, position: u32) -> Update {
+    let mut attention = vec![0.1; position as usize + 1];
+    attention[0] = 0.5;
+    Update::Moment(Moment {
+        text: text.into(),
+        role,
+        position,
+        chance: (role == FrameRole::Reply).then_some((0.80, 0.78)),
+        next: vec![("Hi".into(), 0.8), (" Hey".into(), 0.1)],
+        next_from_ollama: role != FrameRole::User,
+        activations: (0..LAYERS * UNITS).map(|i| (i % 100) as i8).collect(),
+        heads: vec![90; LAYERS * HEADS],
+        attention,
+        looks: vec![(3, 0.5); LAYERS * HEADS * LOOKS],
+    })
+}
+
+fn info(name: &str, readiness: Readiness) -> ModelInfo {
+    ModelInfo {
+        name: name.into(),
+        parameters: "8.0B".into(),
+        quantization: "Q4_K_M".into(),
+        readiness,
+    }
+}
+
+fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
+    let models = [
+        info("small:1b", Readiness::Ready),
+        info("other:2b", Readiness::NeedsSetup(5_600_000_000)),
+        info("words", Readiness::Unsupported("it does not chat".into())),
+    ];
+    let units = LAYERS * UNITS;
+    let anatomy = Update::Anatomy {
+        anatomy: Anatomy {
+            name: "small:1b".into(),
+            layers: LAYERS as u32,
+            unit: Unit::Neuron,
+            units: UNITS as u32,
+            heads: HEADS as u32,
+            attends: vec![true, false, true],
+            base: [0.5; 7],
+            score: (23, 24),
+            newer: false,
+        },
+        area: (0..units).map(|i| Area::ALL[i % 7]).collect(),
+        choosy: vec![100; units],
+    };
+    let done = Update::Done {
+        speed: 41.0,
+        cut: false,
+    };
+    let reply = [
+        moment("Hello", FrameRole::User, 3),
+        moment("", FrameRole::ReplyStart, 7),
+        moment("Hi", FrameRole::Reply, 8),
+        moment(" there", FrameRole::Reply, 9),
+        done,
+    ];
+    Ok(HashMap::from([
+        ("api/models", serde_json::to_vec(&models)?),
+        ("api/open", stream(&[anatomy, Update::Ready])?),
+        ("api/ask", stream(&reply)?),
+        (
+            "api/setup",
+            stream(&[Update::Failed("the disk is full".into())])?,
+        ),
+    ]))
+}
+
+#[test]
+#[ignore = "needs the built page and Chrome: cargo xtask browser-test"]
+fn a_local_model_answers_and_is_shown() -> Result<()> {
+    let driver = Driver::start()?;
+    let site = Site::start_local(answers()?)?;
+    let page = driver.open("local", &site.url, &Options::default())?;
+    page.wait("!document.querySelector('#send').disabled", SOON)?;
+    ensure!(page.text("#intro")?.contains("300 of them"));
+    page.send("Hello")?;
+    page.wait("document.querySelectorAll('.tok').length === 3", SOON)?;
+    page.wait(
+        "document.querySelector('#status').textContent.includes('41 tokens a second')",
+        SOON,
+    )?;
+    ensure!(
+        page.text("#overall")?
+            .contains("Over 2 words, they differ by 2.0")
+    );
+    ensure!(page.eval("document.querySelectorAll('.area').length")? == 7);
+    ensure!(page.eval("document.querySelectorAll('#strong button').length")? == 5);
+    page.click("#strong button")?;
+    page.wait("document.querySelector('#cell') !== null", SOON)?;
+    // Only two of the three layers have heads to look through.
+    ensure!(page.eval("document.querySelectorAll('#hsel optgroup').length")? == 2);
+    page.click("#fresh")?;
+    page.wait("document.querySelectorAll('.tok').length === 0", SOON)?;
+    ensure!(page.problems()?.is_empty(), "{:?}", page.problems()?);
+
+    // A model that is not set up yet, on a phone.
+    let phone = Options {
+        size: Some((390, 800)),
+        ..Options::default()
+    };
+    let page = driver.open("setup", &format!("{}#other%3A2b", site.url), &phone)?;
+    page.wait("document.querySelector('#setup') !== null", SOON)?;
+    ensure!(page.text(".pick")?.contains("5.6 GB"));
+    ensure!(page.eval("document.querySelector('#send').disabled")? == true);
+    page.click("#setup")?;
+    page.wait(
+        "document.querySelector('#status').textContent.includes('the disk is full')",
+        SOON,
+    )?;
+    ensure!(page.eval("document.documentElement.scrollWidth <= 390")? == true);
+    ensure!(page.problems()?.is_empty(), "{:?}", page.problems()?);
+    Ok(())
+}

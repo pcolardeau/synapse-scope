@@ -3,15 +3,16 @@
 use leptos::ev::SubmitEvent;
 use leptos::html::Canvas;
 use leptos::prelude::*;
+use synapse_brain::browser::{on_resize, pixel_ratio};
+use synapse_brain::theme::{BACKGROUND, INK, MARK, SURFACE, area_color, blend};
 use synapse_core::Area;
 use synapse_core::dims::{ALL_HEADS, HEADS, LAYERS};
 use synapse_core::frame::decode_strength;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlElement, KeyboardEvent, MouseEvent};
 
-use crate::client::{Scope, on_resize, pixel_ratio};
+use crate::client::Scope;
 use crate::text::{head_name, neuron_name, percent, strength, token_name, visible};
-use crate::theme::{BACKGROUND, INK, MARK, SURFACE, area_color, blend};
 use crate::viewer::{ModelState, Speaker, Token, area_names};
 
 const IDEAS: [&str; 4] = [

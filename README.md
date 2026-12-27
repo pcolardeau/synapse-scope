@@ -43,7 +43,7 @@ You need [Rust](https://rustup.rs) (the right version installs itself), [Trunk](
 cargo xtask dist                      # download the model and build the page into dist/
 cargo xtask fetch-model               # only download the model, for the tests
 cargo test --workspace                # test everything except the page
-cargo xtask browser-test              # test the page in Chrome; needs chromedriver
+cargo xtask browser-test              # test both pages in Chrome; needs chromedriver and build-local
 ```
 
 To work on the page, run `cargo xtask fetch-model` and `cargo xtask split-model` once, then `trunk serve --release` in `crates/synapse-web`.
@@ -56,6 +56,39 @@ cargo run --release -p synapse-cli -- inspect "What is 12 plus 30?"
 cargo run --release -p synapse-cli -- --help
 ```
 
+## Look inside your own models
+
+A second version does the same for the models that [Ollama](https://ollama.com) runs on your computer. Llama 3.1 8B, for example, has 458,752 neurons and 1,024 heads.
+
+On Windows, start Ollama and double-click `Synapse Scope.cmd`. It builds the program the first time, then opens your browser. Pick a model and press **Set it up**. That takes a few minutes for each model, once.
+
+Ollama does not reveal what happens inside a model, only the words and how likely each one was. So this version works in two steps:
+
+1. Ollama writes the reply.
+2. [llama.cpp](https://github.com/ggml-org/llama.cpp) reads the same words through the same weights, on the processor, and the program copies out every activation.
+
+Both say how likely each word was, and the page shows the two numbers side by side. When they agree, what you see is what happened in Ollama too.
+
+What to expect:
+
+- **Disk space.** Each model needs a second copy of its weights, downloaded from Ollama's library into `models/local/`. If Ollama's own copy is in a form that llama.cpp cannot read, the current one from the library is used, and the page says so.
+- **Memory.** The second copy is read straight from the file, so the system can let go of it when memory runs short. A 35-billion-weight model (21 GB) was tested next to Ollama on a computer with 64 GB. With less memory, large models get slow.
+- **Which models.** Those from Ollama's library that chat in the Llama 3 or ChatML style, such as Llama 3 and Qwen. Setting up any other model ends with a message that says why it cannot be shown.
+- **Mixture-of-experts models** have too many neurons to draw. Each dot is a whole expert instead, lit by how much the model relied on it.
+- **Limits.** A chat holds 4,096 tokens and a reply 250. Thinking is switched off. Areas cannot be silenced.
+- **Privacy.** The program only listens on your own computer, and only answers its own page. The internet is used to set a model up, and for nothing else.
+
+The same from a terminal:
+
+```sh
+cargo xtask build-local                          # build it into dist-local/
+dist-local/synapse-local setup llama3.1:8b       # set a model up
+dist-local/synapse-local check llama3.1:8b       # compare Ollama with the replay, word by word
+dist-local/synapse-local                         # open the page
+```
+
+Only Windows on x86-64 downloads llama.cpp by itself. Elsewhere, the program says which release to put where. That has not been tested.
+
 ## How it works
 
 | Crate | What it does |
@@ -63,7 +96,10 @@ cargo run --release -p synapse-cli -- --help
 | `synapse-core` | Reads the model file, runs it, and records every activation. No web code. |
 | `synapse-worker` | Runs the core in a Web Worker, with SIMD. Downloads and checks the model. |
 | `synapse-web` | The page: Leptos for the panels, WebGL2 for the brain. |
-| `synapse-protocol` | The messages between those two. |
+| `synapse-brain` | The brain itself, which both pages share. |
+| `synapse-protocol` | The messages between a page and its engine. |
+| `synapse-local` | Chats through Ollama, replays through llama.cpp, and serves the page. |
+| `synapse-local-web` | The page for your own models. |
 | `synapse-cli` | The same engine in a terminal, and the tools that made the area map. |
 | `synapse-e2e` | Tests of the finished page in a real browser. |
 | `xtask` | Downloads the model and builds the page. |

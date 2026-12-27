@@ -3,6 +3,7 @@ Read SPEC.md before changing anything. Fixtures outrank the spec, which outranks
 
 - Test: `cargo test --workspace` (needs `cargo xtask fetch-model` once)
 - Run: `trunk serve` in crates/synapse-web
+- Local version (Ollama): `cargo xtask build-local`, then `Synapse Scope.cmd`
 - Lint: `cargo clippy --workspace --all-targets -- -D warnings`
 
 Rules

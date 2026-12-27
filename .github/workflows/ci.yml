@@ -32,13 +32,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo clippy --locked --target wasm32-unknown-unknown -p synapse-core -p synapse-protocol -p synapse-worker -p synapse-web -- -D warnings
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -p synapse-core -p synapse-protocol -p synapse-worker -p synapse-web -p synapse-local-web -- -D warnings
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: models
           key: model-${{ env.MODEL_SHA256 }}
       - run: bash .github/install-tools.sh
       - run: cargo xtask dist
+      - run: cargo xtask build-local
       - name: Test the page in Chrome
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo xtask browser-test
       - name: Test the engine in Chrome

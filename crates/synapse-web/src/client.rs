@@ -1,6 +1,6 @@
 //! The page's end of the worker, and the browser features the page checks for.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use leptos::prelude::*;
@@ -148,11 +148,6 @@ pub fn has_simd() -> bool {
     js_sys::WebAssembly::validate(&js_sys::Uint8Array::from(&MODULE[..])).unwrap_or(false)
 }
 
-pub fn prefers_less_motion() -> bool {
-    let query = window().match_media("(prefers-reduced-motion: reduce)");
-    query.ok().flatten().is_some_and(|q| q.matches())
-}
-
 /// Fetches a text file that belongs to the page.
 pub async fn fetch_text(path: &str) -> Result<String, String> {
     let get = async {
@@ -166,20 +161,3 @@ pub async fn fetch_text(path: &str) -> Result<String, String> {
     };
     get.await.map_err(|e: JsValue| describe(&e))
 }
-
-/// Calls `run` whenever the element changes size, for as long as the page lives.
-pub fn on_resize(element: &web_sys::Element, run: impl Fn() + 'static) {
-    let callback = Closure::<dyn Fn()>::new(run);
-    if let Ok(observer) = web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
-        observer.observe(element);
-    }
-    callback.forget();
-}
-
-/// How many canvas pixels to use for each CSS pixel.
-pub fn pixel_ratio() -> f64 {
-    window().device_pixel_ratio().clamp(1.0, 2.0)
-}
-
-/// State that several browser callbacks use.
-pub type Shared<T> = Rc<RefCell<T>>;

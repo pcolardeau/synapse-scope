@@ -10,12 +10,14 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+synapse-brain = { path = "crates/synapse-brain" }
 synapse-core = { path = "crates/synapse-core" }
 synapse-protocol = { path = "crates/synapse-protocol" }
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 rayon = "1.12"
 js-sys = "0.3.108"
+libloading = "0.8"
 fancy-regex = "0.22"
 leptos = { version = "0.8.23", features = ["csr"] }
 serde = { version = "1", features = ["derive"] }

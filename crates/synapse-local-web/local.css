@@ -1,0 +1,12 @@
+/* What the page for local models adds to the shared styles. */
+.pick { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 12px; }
+.pick select { min-width: min(100%, 300px); }
+#heads.many { aspect-ratio: auto; height: 230px; }
+.g .soft.wide { white-space: nowrap; }
+#next .g { grid-template-columns: minmax(0, 1fr) 52px; }
+#next .g.took b { background: #a3562b; }
+.pair { display: grid; grid-template-columns: 76px minmax(0, 1fr) 52px; gap: 10px; align-items: center; margin-top: 8px; font-size: 15px; }
+.pair div { position: relative; height: 12px; background: var(--up); border-radius: 4px; overflow: hidden; }
+.pair b { position: absolute; inset: 0 auto 0 0; background: var(--soft); }
+#agree { display: grid; gap: 4px; max-width: 640px; margin-top: 10px; }
+.measured { display: contents; }

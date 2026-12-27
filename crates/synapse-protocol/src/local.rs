@@ -1,0 +1,288 @@
+//! Between the local page and the local server. The server sends a stream of [`Update`]s.
+
+use serde::{Deserialize, Serialize};
+use synapse_core::{Area, FrameRole};
+
+use crate::PacketError;
+
+/// What one dot stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unit {
+    Neuron,
+    /// A whole expert, in a model that picks a few of them for each token.
+    Expert,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Readiness {
+    Ready,
+    /// It can be set up. The number of bytes still to download.
+    NeedsSetup(u64),
+    /// Why its insides cannot be shown.
+    Unsupported(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// What Ollama calls it.
+    pub name: String,
+    /// Such as "8.0B".
+    pub parameters: String,
+    /// Such as "`Q4_K_M`".
+    pub quantization: String,
+    pub readiness: Readiness,
+}
+
+/// Everything about a model that does not change from token to token.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Anatomy {
+    pub name: String,
+    pub layers: u32,
+    pub unit: Unit,
+    /// In each layer.
+    pub units: u32,
+    /// In each layer.
+    pub heads: u32,
+    /// Whether each layer has heads whose attention can be seen. Some models use another method in
+    /// most layers.
+    pub attends: Vec<bool>,
+    /// Each area's average strength.
+    pub base: [f32; 7],
+    /// How many of the chats that did not build the areas lit up the matching one, and of how many.
+    pub score: (u32, u32),
+    /// The replay uses a newer copy of the weights than Ollama does, because Ollama's is in a form
+    /// that it cannot read.
+    pub newer: bool,
+}
+
+/// One token as read by the replay.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Moment {
+    pub text: String,
+    pub role: FrameRole,
+    pub position: u32,
+    /// How likely this token was, according to Ollama and to the replay. Ollama only says so for
+    /// the reply.
+    pub chance: Option<(f32, f32)>,
+    /// The likeliest next tokens.
+    pub next: Vec<(String, f32)>,
+    /// `next` comes from Ollama, not from the replay.
+    pub next_from_ollama: bool,
+    /// One for each unit, layer by layer. See `synapse_core::frame::encode_activation`.
+    #[serde(skip)]
+    pub activations: Vec<i8>,
+    /// One for each head. `synapse_core::frame::USUAL_HEAD` is its usual strength.
+    #[serde(skip)]
+    pub heads: Vec<u8>,
+    /// The share of attention each position gets, averaged over all heads.
+    #[serde(skip)]
+    pub attention: Vec<f32>,
+    /// Where each head looks most: [`LOOKS`] positions with their shares.
+    #[serde(skip)]
+    pub looks: Vec<(u32, f32)>,
+}
+
+/// How many positions are kept for each head.
+pub const LOOKS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Update {
+    /// What is happening, for people.
+    Status(String),
+    /// How far a long step is, from 0 to 1.
+    Progress(f32),
+    /// The model that will answer, with each unit's area and how specialized it is.
+    Anatomy {
+        anatomy: Anatomy,
+        #[serde(skip)]
+        area: Vec<Area>,
+        #[serde(skip)]
+        choosy: Vec<u8>,
+    },
+    /// The model started over, because the chat no longer fit in its memory.
+    Restarted,
+    Moment(Moment),
+    Done {
+        /// Tokens a second, as Ollama measured it.
+        speed: f32,
+        /// Ollama stopped at the limit, not because the reply was complete.
+        cut: bool,
+    },
+    /// The model is set up, or loaded.
+    Ready,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ask {
+    pub model: String,
+    /// A new number starts a new chat.
+    pub chat: u32,
+    pub text: String,
+}
+
+/// An update as bytes: two lengths, then JSON, then the large lists.
+pub fn write(update: &Update) -> Result<Vec<u8>, PacketError> {
+    let json = serde_json::to_vec(update)?;
+    let mut lists: Vec<u8> = Vec::new();
+    match update {
+        Update::Moment(m) => {
+            let sizes = [
+                m.activations.len(),
+                m.heads.len(),
+                m.attention.len(),
+                m.looks.len(),
+            ];
+            lists.extend(sizes.iter().flat_map(|&n| (n as u32).to_le_bytes()));
+            lists.extend(m.activations.iter().map(|&a| a as u8));
+            lists.extend(&m.heads);
+            lists.extend(m.attention.iter().flat_map(|a| a.to_le_bytes()));
+            for (position, share) in &m.looks {
+                lists.extend(position.to_le_bytes());
+                lists.extend(share.to_le_bytes());
+            }
+        }
+        Update::Anatomy { area, choosy, .. } => {
+            lists.extend(area.iter().map(|&a| a as u8));
+            lists.extend(choosy);
+        }
+        _ => {}
+    }
+    let mut bytes = Vec::with_capacity(8 + json.len() + lists.len());
+    bytes.extend((json.len() as u32).to_le_bytes());
+    bytes.extend((lists.len() as u32).to_le_bytes());
+    bytes.extend(json);
+    bytes.extend(lists);
+    Ok(bytes)
+}
+
+/// Puts updates back together from pieces of any size.
+#[derive(Debug, Default)]
+pub struct Reader {
+    waiting: Vec<u8>,
+}
+
+impl Reader {
+    pub fn add(&mut self, bytes: &[u8]) {
+        self.waiting.extend_from_slice(bytes);
+    }
+
+    /// The next update, if all of it has arrived.
+    pub fn take_next(&mut self) -> Result<Option<Update>, PacketError> {
+        let Some((sizes, rest)) = self.waiting.split_first_chunk::<8>() else {
+            return Ok(None);
+        };
+        let [a, b, c, d, e, f, g, h] = *sizes;
+        let json = u32::from_le_bytes([a, b, c, d]) as usize;
+        let lists = u32::from_le_bytes([e, f, g, h]) as usize;
+        if rest.len() < json + lists {
+            return Ok(None);
+        }
+        let update = unpack(&rest[..json], &rest[json..json + lists]);
+        self.waiting.drain(..8 + json + lists);
+        update.map(Some)
+    }
+}
+
+fn unpack(json: &[u8], mut lists: &[u8]) -> Result<Update, PacketError> {
+    let mut update = serde_json::from_slice(json)?;
+    match &mut update {
+        Update::Moment(m) => {
+            let mut size = || number(&mut lists).map(|n| n as usize);
+            let (units, heads, attention, looks) = (size()?, size()?, size()?, size()?);
+            m.activations = take(&mut lists, units)?.iter().map(|&b| b as i8).collect();
+            m.heads = take(&mut lists, heads)?.to_vec();
+            for _ in 0..attention {
+                m.attention.push(f32::from_bits(number(&mut lists)?));
+            }
+            for _ in 0..looks {
+                let position = number(&mut lists)?;
+                m.looks
+                    .push((position, f32::from_bits(number(&mut lists)?)));
+            }
+        }
+        Update::Anatomy { area, choosy, .. } => {
+            let half = lists.len() / 2;
+            let areas = take(&mut lists, half)?.iter();
+            let areas = areas.map(|&a| Area::ALL.get(usize::from(a)).copied());
+            *area = areas.collect::<Option<_>>().ok_or(PacketError::Shape)?;
+            *choosy = lists.to_vec();
+        }
+        _ => {}
+    }
+    Ok(update)
+}
+
+fn take<'a>(from: &mut &'a [u8], size: usize) -> Result<&'a [u8], PacketError> {
+    let (part, rest) = from.split_at_checked(size).ok_or(PacketError::Shape)?;
+    *from = rest;
+    Ok(part)
+}
+
+fn number(from: &mut &[u8]) -> Result<u32, PacketError> {
+    let (part, rest) = from.split_first_chunk().ok_or(PacketError::Shape)?;
+    *from = rest;
+    Ok(u32::from_le_bytes(*part))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn updates_survive_any_cutting() {
+        let updates = [
+            Update::Status("Reading…".into()),
+            Update::Anatomy {
+                anatomy: Anatomy {
+                    name: "a:1b".into(),
+                    layers: 1,
+                    unit: Unit::Neuron,
+                    units: 2,
+                    heads: 1,
+                    attends: vec![true],
+                    base: [0.5; 7],
+                    score: (23, 24),
+                    newer: false,
+                },
+                area: vec![Area::Code, Area::General],
+                choosy: vec![200, 3],
+            },
+            Update::Moment(Moment {
+                text: "é".into(),
+                role: FrameRole::Reply,
+                position: 1,
+                chance: Some((0.5, 0.49)),
+                next: vec![("a".into(), 0.9)],
+                next_from_ollama: true,
+                activations: vec![-127, 5],
+                heads: vec![85],
+                attention: vec![0.25, 0.75],
+                looks: vec![(1, 0.75), (0, 0.25)],
+            }),
+            Update::Done {
+                speed: 40.0,
+                cut: false,
+            },
+        ];
+        let bytes: Vec<u8> = updates.iter().flat_map(|u| write(u).unwrap()).collect();
+        for size in [1, 7, bytes.len()] {
+            let mut reader = Reader::default();
+            let mut read = Vec::new();
+            for piece in bytes.chunks(size) {
+                reader.add(piece);
+                while let Some(update) = reader.take_next().unwrap() {
+                    read.push(update);
+                }
+            }
+            assert_eq!(read, updates);
+        }
+    }
+
+    #[test]
+    fn a_damaged_update_is_an_error() {
+        let mut reader = Reader::default();
+        reader.add(&[1, 0, 0, 0, 0, 0, 0, 0, b'?']);
+        assert!(reader.take_next().is_err());
+    }
+}

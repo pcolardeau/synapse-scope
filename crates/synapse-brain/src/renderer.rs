@@ -2,34 +2,40 @@
 
 use js_sys::Float32Array;
 use synapse_core::Area;
-use synapse_core::AreaMap;
-use synapse_core::dims::ALL_NEURONS;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
     HtmlCanvasElement, WebGl2RenderingContext as Gl, WebGlBuffer, WebGlProgram,
     WebGlUniformLocation,
 };
 
-use crate::geometry::{POINTS, View};
+use crate::geometry::{Layout, View};
 use crate::theme;
 
 const VERTEX: &str = "#version 300 es
 in vec3 place; in vec3 color; in float light; in float quiet;
 uniform mat3 rotation; uniform vec3 scale;
+// Less than 1 when there are many points, so that they do not run together.
+uniform float space;
+// The heads come after the units, and have a space of their own.
+uniform int units; uniform float headSpace;
 // Set while showing pushes: a negative light is then a push away.
 uniform bool pushes; uniform vec3 toward; uniform vec3 away;
 out vec4 shade;
 void main() {
   float strength = abs(light);
+  bool unit = gl_VertexID < units;
+  float room = unit ? space : headSpace;
+  // Among very many units, one that fires still has to stand out.
+  float flash = strength * (unit ? sqrt(space) : headSpace);
   bool pushing = pushes && strength > .02;
   vec3 base = pushing ? (light < 0. ? away : toward) : color;
   vec3 at = rotation * place;
   float closer = 1. / (1. - at.z * .24);
   gl_Position = vec4(at.xy * scale.xy * closer, 0., 1.);
-  gl_PointSize = scale.z * closer * (pushing ? 6. + 20. * strength : quiet > .5 ? 2.4 + 15. * strength : 2.1 + 17. * strength);
+  gl_PointSize = scale.z * closer * (pushing ? 6. * room + 20. * flash : quiet > .5 ? 2.4 * room + 15. * flash : 2.1 * room + 17. * flash);
   float depth = .55 + .45 * smoothstep(-1.2, 1.2, at.z);
   vec3 lit = mix(base, vec3(1.), strength * strength * (pushes ? .1 : .35));
-  shade = vec4(lit * (pushing ? .5 + .9 * strength : pushes ? .1 : quiet > .5 ? .14 + .6 * strength : .34 + 1.1 * strength) * depth, strength);
+  shade = vec4(lit * (pushing ? .5 * room + .9 * flash : pushes ? .1 * room : quiet > .5 ? .14 * room + .6 * flash : .34 * room + 1.1 * flash) * depth, strength);
 }";
 
 const FRAGMENT: &str = "#version 300 es
@@ -56,7 +62,7 @@ pub struct Renderer {
 
 impl Renderer {
     /// `None` if the browser has no WebGL2.
-    pub fn new(canvas: &HtmlCanvasElement, map: &AreaMap, places: &[[f32; 3]]) -> Option<Self> {
+    pub fn new(canvas: &HtmlCanvasElement, map: &Layout, places: &[[f32; 3]]) -> Option<Self> {
         let options = js_sys::Object::new();
         for key in ["antialias", "alpha"] {
             js_sys::Reflect::set(&options, &key.into(), &JsValue::FALSE).ok()?;
@@ -69,15 +75,16 @@ impl Renderer {
         let program = link(&gl)?;
         gl.use_program(Some(&program));
 
-        let colors: Vec<f32> = (0..POINTS)
+        let points = map.shape.points();
+        let colors: Vec<f32> = (0..points)
             .flat_map(|i| match map.area.get(i) {
                 Some(&area) => theme::rgb(theme::area_color(area)),
                 None => [0.95, 0.93, 0.94], // heads
             })
             .collect();
         // The General core stays quieter, so that the areas stand out.
-        let quiet: Vec<f32> = (0..POINTS)
-            .map(|i| f32::from(u8::from(i < ALL_NEURONS && map.area[i] == Area::General)))
+        let quiet: Vec<f32> = (0..points)
+            .map(|i| f32::from(u8::from(map.area.get(i) == Some(&Area::General))))
             .collect();
         let attribute = |name, values: &[f32], size, usage| {
             let buffer = gl.create_buffer()?;
@@ -92,7 +99,7 @@ impl Renderer {
         attribute("quiet", &quiet, 1, Gl::STATIC_DRAW)?;
         attribute("place", places.as_flattened(), 3, Gl::STATIC_DRAW)?;
         attribute("color", &colors, 3, Gl::STATIC_DRAW)?;
-        let light = attribute("light", &[0.0; POINTS], 1, Gl::DYNAMIC_DRAW)?;
+        let light = attribute("light", &vec![0.0; points], 1, Gl::DYNAMIC_DRAW)?;
 
         gl.enable(Gl::BLEND);
         gl.blend_func(Gl::ONE, Gl::ONE);
@@ -102,6 +109,15 @@ impl Renderer {
             let [r, g, b] = theme::rgb(color);
             gl.uniform3f(gl.get_uniform_location(&program, name).as_ref(), r, g, b);
         }
+        // The look was made for 46,080 units and 270 heads.
+        let units = map.shape.all_units();
+        let heads = points.saturating_sub(units);
+        let find = |name| gl.get_uniform_location(&program, name);
+        gl.uniform1i(find("units").as_ref(), units as i32);
+        for (name, usual, count) in [("space", 46_080.0, units), ("headSpace", 270.0, heads)] {
+            let space = (usual / count.max(1) as f32).sqrt().clamp(0.4, 1.5);
+            gl.uniform1f(find(name).as_ref(), space);
+        }
         Some(Self {
             pushes: gl.get_uniform_location(&program, "pushes"),
             rotation: gl.get_uniform_location(&program, "rotation"),
@@ -109,7 +125,7 @@ impl Renderer {
             canvas: canvas.clone(),
             gl,
             light,
-            upload: Float32Array::new_with_length(POINTS as u32),
+            upload: Float32Array::new_with_length(points as u32),
         })
     }
 
@@ -133,7 +149,7 @@ impl Renderer {
         self.upload.copy_from(light);
         gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&self.light));
         gl.buffer_sub_data_with_i32_and_array_buffer_view(Gl::ARRAY_BUFFER, 0, &self.upload);
-        gl.draw_arrays(Gl::POINTS, 0, POINTS as i32);
+        gl.draw_arrays(Gl::POINTS, 0, self.upload.length() as i32);
     }
 }
 
