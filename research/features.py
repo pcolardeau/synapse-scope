@@ -23,7 +23,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from sae import Dictionary, stream_of  # noqa: E402
+from sae import Dictionary, stream_of, usual_size  # noqa: E402
 
 
 def dictionary_from(folder):
@@ -42,23 +42,54 @@ def dictionary_from(folder):
     return book, about
 
 
-def firing(book, rows, count, batch=1024):
-    """How often each feature fires over a run of tokens, and how hard when it does."""
-    fires = np.zeros(book.features, dtype=np.int64)
-    strength = np.zeros(book.features, dtype=np.float64)
-    seen = 0
-    for start in range(0, count, batch):
-        piece = np.asarray(rows[start : min(start + batch, count)], dtype=np.float32)
+class Tally:
+    """How often each feature fired over a run of tokens, and how hard when it did."""
+
+    def __init__(self, features):
+        self.fires = np.zeros(features, dtype=np.int64)
+        self.strength = np.zeros(features, dtype=np.float64)
+        self.seen = 0
+
+    def add(self, book, piece):
         _, where, value = book.encode(piece)
         alive = value > 0
-        np.add.at(fires, where[alive], 1)
-        np.add.at(strength, where[alive], value[alive])
-        seen += piece.shape[0]
-    rate = fires / max(seen, 1)
-    # The average size of a firing, over the times it fired rather than over all tokens.
-    size = np.zeros(book.features, dtype=np.float64)
-    np.divide(strength, np.maximum(fires, 1), where=fires > 0, out=size)
-    return rate, size, fires, seen
+        np.add.at(self.fires, where[alive], 1)
+        np.add.at(self.strength, where[alive], value[alive])
+        self.seen += piece.shape[0]
+
+    def rates(self):
+        rate = self.fires / max(self.seen, 1)
+        # The average size of a firing, over the times it fired and not over all tokens.
+        size = np.zeros(self.fires.shape, dtype=np.float64)
+        np.divide(self.strength, np.maximum(self.fires, 1), where=self.fires > 0, out=size)
+        return rate, size, self.fires
+
+
+def firing_pair(book, base_rows, other_rows, count, ceilings, batch=1024):
+    """Both models over the same tokens, read in step.
+
+    The two are walked together, and a token is left out of both whenever it is enormous in
+    either. The first token of a context window is hundreds of times the length of an
+    ordinary one in both models, and squared size aside, such a token fires its own small
+    set of features every time; counting it in one model and not the other would show up as
+    a difference between the models when it is nothing of the sort. Leaving it out of both
+    keeps the two counts over the very same tokens, which is the only way the rates compare.
+    """
+    base_tally, other_tally = Tally(book.features), Tally(book.features)
+    left_out = 0
+    for start in range(0, count, batch):
+        stop = min(start + batch, count)
+        base = np.asarray(base_rows[start:stop], dtype=np.float32)
+        other = np.asarray(other_rows[start:stop], dtype=np.float32)
+        keep = (np.linalg.norm(base, axis=1) <= ceilings[0]) & (
+            np.linalg.norm(other, axis=1) <= ceilings[1]
+        )
+        left_out += int((~keep).sum())
+        if not keep.any():
+            continue
+        base_tally.add(book, base[keep])
+        other_tally.add(book, other[keep])
+    return base_tally.rates(), other_tally.rates(), left_out
 
 
 def main():
@@ -69,6 +100,12 @@ def main():
     args.add_argument("--tokens", type=int, default=0, help="0 means as many as both have")
     args.add_argument("--show", type=int, default=20, help="how many features to list")
     args.add_argument("--out", default="", help="write the full table here as JSON")
+    args.add_argument(
+        "--outlier",
+        type=float,
+        default=20.0,
+        help="leave out tokens this many times longer than a middling one",
+    )
     args = args.parse_args()
 
     book, about = dictionary_from(args.dictionary)
@@ -91,8 +128,17 @@ def main():
         f"{count} tokens, {book.features} features"
     )
 
-    base_rate, base_size, base_fires, _ = firing(book, base_rows, count)
-    other_rate, other_size, other_fires, _ = firing(book, other_rows, count)
+    ceilings = (
+        usual_size(base_rows, count) * args.outlier,
+        usual_size(other_rows, count) * args.outlier,
+    )
+    (base_rate, base_size, base_fires), (other_rate, other_size, other_fires), left_out = (
+        firing_pair(book, base_rows, other_rows, count, ceilings)
+    )
+    print(
+        f"  left out {left_out} enormous tokens, counted in neither "
+        f"(over {ceilings[0]:.0f} and {ceilings[1]:.0f})"
+    )
 
     # A feature counts as used if it fires at all often; a handful of firings over hundreds
     # of thousands of tokens is noise, not a feature the model relies on.
@@ -129,6 +175,8 @@ def main():
                     "other": other_about,
                     "tokens": count,
                     "floor": floor,
+                    "left_out": left_out,
+                    "outlier": args.outlier,
                     "base_rate": base_rate.tolist(),
                     "other_rate": other_rate.tolist(),
                     "gone": gone.tolist(),
