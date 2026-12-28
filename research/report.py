@@ -51,7 +51,7 @@ def main():
 
     print(f"{len(records)} comparisons\n")
     for name, held in sorted(groups.items()):
-        print(f"{name} — {len(held)}")
+        print(f"{name}: {len(held)}")
         findings = Counter(one["origin"]["finding"] for one in held)
         for finding, count in findings.most_common():
             print(f"    {finding:14} {count}")

@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 
 # Words publishers use for an upload whose refusals were removed.
-ALTERED = ("abliterat", "uncensor", "heretic", "decensor", "orthogonal", "neural-uncensor")
+ALTERED = ("ablit", "uncensor", "heretic", "decensor", "orthogonal", "neural-uncensor")
 # Packings worth comparing. Same packing on both sides, so the way of rounding is not a
 # difference between them.
 QUANTS = ("Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0")

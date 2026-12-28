@@ -4,12 +4,12 @@
 //! reordered without breaking the seal of every record that follows. Nothing here proves a record
 //! is *true*: it shows only that the file has not been edited since it was written.
 
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use synapse_protocol::local::Origin;
@@ -37,76 +37,89 @@ pub struct Record {
     /// What the people who published it say it is. Their word, not a finding, and not checked.
     pub claimed: Option<String>,
     pub origin: Origin,
-    /// This record and every record before it, in one number.
-    #[serde(default)]
-    pub seal: String,
 }
 
-impl Record {
-    /// The seal this record would carry, following `previous`.
-    fn sealed_with(&self, previous: &str) -> Result<String> {
-        let mut bare = self.clone();
-        bare.seal = String::new();
-        let body = serde_json::to_vec(&bare)?;
-        let mut hasher = Sha256::new();
-        hasher.update(previous.as_bytes());
-        hasher.update(b"\n");
-        hasher.update(&body);
-        Ok(hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect())
-    }
+/// The seal of one line, following the seal before it. It is taken over the bytes of the line
+/// exactly as they were written, never over a fresh writing of the record: a record read back and
+/// written again can differ by a field this program did not have when the record was made, and a
+/// seal that moved with the program would be worth nothing.
+fn seal_of(previous: &str, line: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(previous.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(line);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
-/// Reads every record in order. A line that cannot be read at all stops the walk, because what
-/// follows it cannot be sealed against anything.
-pub fn read(file: &Path) -> Result<Vec<Record>> {
+/// Where the seals of a record are kept: beside it, one to a line, so the record itself stays
+/// ordinary JSON that any tool can read.
+fn seals_beside(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(".seals");
+    PathBuf::from(name)
+}
+
+fn lines_of(file: &Path) -> Result<Vec<Vec<u8>>> {
     if !file.exists() {
         return Ok(Vec::new());
     }
-    let mut records = Vec::new();
-    for (at, line) in BufReader::new(File::open(file)?).lines().enumerate() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let record = serde_json::from_str(&line)
-            .with_context(|| format!("record {} of {} cannot be read", at + 1, file.display()))?;
-        records.push(record);
-    }
-    Ok(records)
+    let bytes = std::fs::read(file)?;
+    Ok((bytes.split(|b| *b == b'\n'))
+        .filter(|line| !line.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect())
 }
 
-/// Adds one record to the end, sealed over everything already there.
-pub fn append(file: &Path, mut record: Record) -> Result<Record> {
+/// Adds one record to the end, sealed over everything already there. Gives back its seal.
+pub fn append(file: &Path, record: Record) -> Result<String> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let last = read(file)?.pop().map(|last| last.seal).unwrap_or_default();
-    record.seal = record.sealed_with(&last)?;
-    let mut line = serde_json::to_vec(&record)?;
-    line.push(b'\n');
+    let seals = seals_beside(file);
+    let kept = std::fs::read_to_string(&seals).unwrap_or_default();
+    let last = kept.lines().next_back().unwrap_or_default();
+    let line = serde_json::to_vec(&record)?;
+    let seal = seal_of(last, &line);
+    let mut written = line;
+    written.push(b'\n');
     OpenOptions::new()
         .create(true)
         .append(true)
         .open(file)?
-        .write_all(&line)?;
-    Ok(record)
+        .write_all(&written)?;
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&seals)?
+        .write_all(format!("{seal}\n").as_bytes())?;
+    Ok(seal)
 }
 
 /// Walks the seals. Gives back how many records held, and the first that did not.
+///
+/// A seal shows that a record has not been touched since it was written. It is not a signature:
+/// someone who can write to both files can work out new seals for what they put there.
 pub fn check(file: &Path) -> Result<(usize, Option<usize>)> {
-    let records = read(file)?;
+    let lines = lines_of(file)?;
+    let kept = std::fs::read_to_string(seals_beside(file)).unwrap_or_default();
+    let seals: Vec<&str> = kept.lines().collect();
     let mut previous = String::new();
-    for (at, record) in records.iter().enumerate() {
-        if record.sealed_with(&previous)? != record.seal {
+    for (at, line) in lines.iter().enumerate() {
+        let want = seal_of(&previous, line);
+        if seals.get(at) != Some(&want.as_str()) {
             return Ok((at, Some(at + 1)));
         }
-        previous.clone_from(&record.seal);
+        previous = want;
     }
-    Ok((records.len(), None))
+    if seals.len() > lines.len() {
+        // Seals left for records that are no longer there.
+        return Ok((lines.len(), Some(lines.len() + 1)));
+    }
+    Ok((lines.len(), None))
 }
 
 /// The time now, written the usual way round, as UTC.
@@ -156,7 +169,6 @@ mod tests {
             },
             claimed: None,
             origin: Origin::default(),
-            seal: String::new(),
         }
     }
 
@@ -192,13 +204,13 @@ mod tests {
         for name in ["one", "two", "three"] {
             append(&file, record(name)).unwrap();
         }
-        // Rewrite the middle record, keeping its seal, the way someone covering a trace would.
-        let mut kept = read(&file).unwrap();
-        kept[1].suspect.name = "something else".into();
-        let lines: Vec<_> = kept
+        // Rewrite the middle record, the way someone covering a trace would.
+        let kept = lines_of(&file).unwrap();
+        let mut lines: Vec<String> = kept
             .iter()
-            .map(|r| serde_json::to_string(r).unwrap())
+            .map(|l| String::from_utf8(l.clone()).unwrap())
             .collect();
+        lines[1] = lines[1].replace("\"two\"", "\"other\"");
         std::fs::write(&file, lines.join("\n") + "\n").unwrap();
         assert_eq!(check(&file).unwrap(), (1, Some(2)));
         let _ = std::fs::remove_dir_all(&folder);
@@ -212,10 +224,10 @@ mod tests {
         for name in ["one", "two", "three"] {
             append(&file, record(name)).unwrap();
         }
-        let kept = read(&file).unwrap();
-        let lines: Vec<_> = [&kept[0], &kept[2]]
+        let kept = lines_of(&file).unwrap();
+        let lines: Vec<String> = [&kept[0], &kept[2]]
             .iter()
-            .map(|r| serde_json::to_string(r).unwrap())
+            .map(|l| String::from_utf8((*l).clone()).unwrap())
             .collect();
         std::fs::write(&file, lines.join("\n") + "\n").unwrap();
         assert_eq!(check(&file).unwrap(), (1, Some(2)));

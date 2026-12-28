@@ -363,10 +363,9 @@ fn main() -> Result<()> {
                     },
                     claimed,
                     origin,
-                    seal: String::new(),
                 },
             )?;
-            println!("  recorded, sealed {}", &kept.seal[..16]);
+            println!("  recorded, sealed {}", &kept[..16]);
         }
         return Ok(());
     }
