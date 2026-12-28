@@ -7,11 +7,16 @@
 
 :root {
   color-scheme: dark;
-  --bg: #0b0a0b;
-  --up: #171517;
-  --line: #343034;
-  --ink: #f3eff0;
-  --soft: #b3abae;
+  --bg: #0a0712;
+  --up: #171222;
+  --line: #342b48;
+  --ink: #f2eff7;
+  --soft: #aaa0bd;
+  /* The accent. Used for what the page is doing and what can be acted on, never to
+     stand for a measurement: the six node colours carry meaning and this must not be
+     mistaken for one of them. */
+  --pop: #a77dff;
+  --pop-dim: #5d4494;
   --side: max(16px, 2.5vw);
 }
 
@@ -41,16 +46,24 @@ button, select {
   padding: 0 14px;
   cursor: pointer;
 }
-button:hover:not(:disabled) { border-color: var(--soft); }
+button:hover:not(:disabled) { border-color: var(--pop); color: var(--ink); }
 button:disabled { opacity: .45; cursor: default; }
-button[aria-pressed="true"] { border-color: var(--ink); }
-:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+button[aria-pressed="true"] { border-color: var(--pop); box-shadow: inset 0 0 0 1px var(--pop-dim); }
+:focus-visible { outline: 2px solid var(--pop); outline-offset: 2px; }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
 main { max-width: 1320px; margin: auto; padding: 18px var(--side) 48px; display: grid; gap: 18px; }
+/* Wide screens. The panels below already lay themselves out in as many columns as fit, so
+   giving them the width is enough; running text keeps its own measure and does not stretch. */
+@media (min-width: 1500px) { main { max-width: 1660px; } }
+@media (min-width: 1900px) {
+  main { max-width: 1900px; }
+  .top { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+}
+@media (min-width: 2300px) { main { max-width: 2200px; } }
 header p { margin-top: 6px; }
 .top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px 28px; }
 
@@ -183,7 +196,7 @@ form { display: flex; gap: 8px; }
 #before { margin-top: 12px; max-width: none; }
 
 /* Panels */
-.three { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 32px; }
+.three { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 24px 32px; }
 .three section, .ruled { border-top: 1px solid var(--line); padding-top: 16px; }
 #lens { margin-top: 12px; }
 .g {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use synapse_brain::text::percent;
-use synapse_protocol::local::{Anatomy, Finding, Origin};
+use synapse_protocol::local::{Anatomy, Finding, Origin, Search};
 
 use crate::client::Scope;
 
@@ -188,6 +188,53 @@ pub fn Altered(scope: Scope, anatomy: Arc<Anatomy>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn searching(blocks: u32, aligned: u32, untouched: u32) -> Origin {
+        Origin {
+            against: "a:1b".into(),
+            finding: Finding::Changed,
+            shared: 40,
+            identical: 20,
+            changed: 3,
+            direction: (aligned > 0).then_some((aligned, blocks)),
+            searched: Some(Search {
+                eligible: 12,
+                untouched,
+                blocks,
+                stands_out: 2.4,
+                aligned,
+            }),
+            ..Origin::default()
+        }
+    }
+
+    #[test]
+    fn a_search_that_found_nothing_says_what_it_measured() {
+        let lines = details(&searching(10, 0, 2)).join(" ");
+        assert!(lines.contains("10 blocks were searched"), "{lines}");
+        assert!(lines.contains("2.4 times"), "{lines}");
+        assert!(lines.contains("none was found"), "{lines}");
+    }
+
+    #[test]
+    fn a_search_that_found_a_direction_says_how_many_followed_it() {
+        let lines = details(&searching(10, 9, 2)).join(" ");
+        assert!(
+            lines.contains("Of 10 blocks searched, 9 were changed"),
+            "{lines}"
+        );
+    }
+
+    #[test]
+    fn nothing_to_search_is_not_the_same_as_finding_nothing() {
+        let lines = details(&searching(0, 0, 12)).join(" ");
+        assert!(
+            lines.contains("No shared direction could be looked for"),
+            "{lines}"
+        );
+        assert!(lines.contains("12 blocks are of the kind"), "{lines}");
+        assert!(!lines.contains("none was found"), "{lines}");
+    }
 
     #[test]
     fn a_finding_is_told_without_a_motive() {

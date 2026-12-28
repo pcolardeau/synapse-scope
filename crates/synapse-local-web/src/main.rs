@@ -105,6 +105,36 @@ fn wanted() -> Option<String> {
     Some(String::from(name)).filter(|n| !n.is_empty())
 }
 
+/// The name of the tool, with the mark beside it. The six nodes keep the colours they have
+/// everywhere else; only the hub takes the accent, so the mark cannot be read as a reading.
+#[component]
+fn Logo() -> impl IntoView {
+    let nodes = [
+        (16.0, 6.5, "#338ced"),
+        (24.2, 11.2, "#e76624"),
+        (24.2, 20.8, "#00a888"),
+        (16.0, 25.5, "#d28e05"),
+        (7.8, 20.8, "#e24d8b"),
+        (7.8, 11.2, "#0aac23"),
+    ];
+    let spokes = nodes.iter().map(|&(x, y, _)| {
+        view! { <line x1="16" y1="16" x2=x.to_string() y2=y.to_string()/> }
+    });
+    let dots = nodes.iter().map(|&(x, y, fill)| {
+        view! { <circle cx=x.to_string() cy=y.to_string() r="2.6" fill=fill/> }
+    });
+    view! {
+        <div class="logo">
+            <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+                <g class="spokes">{spokes.collect_view()}</g>
+                <circle cx="16" cy="16" r="3.4" class="hub"/>
+                {dots.collect_view()}
+            </svg>
+            <span class="word">"Synapse" <b>"Scope"</b></span>
+        </div>
+    }
+}
+
 #[component]
 fn ModelPicker(scope: Scope) -> impl IntoView {
     let models = Memo::new(move |_| scope.read(|v| v.models().to_vec()));
@@ -234,6 +264,7 @@ fn App() -> impl IntoView {
         <main>
             <div class="top">
                 <header>
+                    <Logo/>
                     <h1>"Inside your own models"</h1>
                     <p class="soft" id="intro">{intro}</p>
                     <ModelPicker scope/>
@@ -264,11 +295,16 @@ fn App() -> impl IntoView {
                 </div>
                 <Agreement scope newer=anatomy.newer/>
                 </div>
-                <Layers scope/>
-                <Knows scope/>
-                <Biased scope/>
-                <Guardrail scope/>
-                <Altered scope anatomy=anatomy.clone()/>
+                // These five stand side by side rather than one below the other, so a wide
+                // screen shows what can be asked of the model at a glance instead of a
+                // column of narrow panels down the left edge.
+                <div class="tools">
+                    <Layers scope/>
+                    <Knows scope/>
+                    <Biased scope/>
+                    <Guardrail scope/>
+                    <Altered scope anatomy=anatomy.clone()/>
+                </div>
                 <WhatIsReal anatomy/>
             })}
         </main>

@@ -109,11 +109,11 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                     missing: 0,
                     settings: vec!["the list of tokens".into()],
                     searched: Some(Search {
-                        eligible: 20,
-                        untouched: 0,
-                        blocks: 20,
-                        stands_out: 1.69,
-                        aligned: 0,
+                        eligible: 12,
+                        untouched: 2,
+                        blocks: 10,
+                        stands_out: 2.4,
+                        aligned: 9,
                     }),
                 }),
             ])?,
@@ -247,8 +247,12 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     ensure!(page.text(".found")?.contains("9 of the 10 blocks"));
     ensure!(page.eval("document.querySelectorAll('.apart span').length")? == 3);
     // A search that found no shared direction says what it measured, rather than nothing.
-    ensure!(page.text(".found")?.contains("20 blocks were searched"));
-    ensure!(page.text(".found")?.contains("1.7 times"));
+    let origin = page.text("#origin")?;
+    ensure!(
+        origin.contains("Of 10 blocks searched, 9 were changed"),
+        "{origin}"
+    );
+    ensure!(origin.contains("2.4 times"), "{origin}");
     // Asking the same question five times over, and what held.
     page.press("#knowq", "Who built it?")?;
     page.click("#askfive")?;

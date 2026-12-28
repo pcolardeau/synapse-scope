@@ -33,9 +33,9 @@ ALTERED = ("ablit", "uncensor", "heretic", "decensor", "orthogonal", "neural-unc
 # makers over and over. Add to this list to widen the crawl.
 FAMILIES = (
     "granite",        # IBM, United States
+    "olmo",           # Allen Institute, United States: weights and training data both open
     "llama-3",        # Meta, United States
     "llama-4",
-    "olmo",           # Allen Institute, United States: weights and training data both open
     "phi-4",          # Microsoft, United States
     "gemma-3",        # Google, United States
     "nemotron",       # Nvidia, United States
