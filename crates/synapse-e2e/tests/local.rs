@@ -9,7 +9,7 @@ use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
 use synapse_protocol::local::{
     Anatomy, Certainty, Claim, Finding, GuardInfo, LOOKS, Lens, ModelInfo, Moment, Origin,
-    Readiness, Step, Swap, Unit, Update, write,
+    Readiness, Search, Step, Swap, Unit, Update, write,
 };
 
 const SOON: Duration = Duration::from_secs(60);
@@ -108,7 +108,13 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                     extra: 0,
                     missing: 0,
                     settings: vec!["the list of tokens".into()],
-                    searched: None,
+                    searched: Some(Search {
+                        eligible: 20,
+                        untouched: 0,
+                        blocks: 20,
+                        stands_out: 1.69,
+                        aligned: 0,
+                    }),
                 }),
             ])?,
         ),
@@ -240,6 +246,9 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     page.wait("document.querySelector('.found') !== null", SOON)?;
     ensure!(page.text(".found")?.contains("9 of the 10 blocks"));
     ensure!(page.eval("document.querySelectorAll('.apart span').length")? == 3);
+    // A search that found no shared direction says what it measured, rather than nothing.
+    ensure!(page.text(".found")?.contains("20 blocks were searched"));
+    ensure!(page.text(".found")?.contains("1.7 times"));
     // Asking the same question five times over, and what held.
     page.press("#knowq", "Who built it?")?;
     page.click("#askfive")?;

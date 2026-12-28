@@ -53,6 +53,33 @@ fn details(origin: &Origin) -> Vec<String> {
             origin.extra, origin.missing, origin.against
         ));
     }
+    // How the search for a shared direction went, found or not. Without this, "no shared
+    // direction" reads as silence when it is in fact a measurement.
+    if let Some(search) = origin.searched.as_ref().filter(|_| compared) {
+        {
+            let stood = if search.stands_out.is_finite() {
+                format!("{:.1} times", search.stands_out)
+            } else {
+                "immeasurably far".into()
+            };
+            lines.push(if search.blocks == 0 {
+                format!(
+                    "No shared direction could be looked for here. {} blocks are of the kind that removing one would change, and {} of those are identical in both, so there was nothing in them to search.",
+                    search.eligible, search.untouched
+                )
+            } else if origin.direction.is_some() {
+                format!(
+                    "Of {} blocks searched, {} were changed along the shared direction, which stood out {stood} as far as the next.",
+                    search.blocks, search.aligned
+                )
+            } else {
+                format!(
+                    "{} blocks were searched for a shared direction and none was found: the strongest stood out {stood} as far as the next, and {} of them followed it. Removing a direction leaves it standing out more than 1.4 times, with most blocks following.",
+                    search.blocks, search.aligned
+                )
+            });
+        }
+    }
     if compared && !origin.settings.is_empty() {
         lines.push(format!("Also different: {}.", origin.settings.join(", ")));
     }
