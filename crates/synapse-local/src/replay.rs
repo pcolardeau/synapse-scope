@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use synapse_protocol::local::{LOOKS, Unit};
 
 use crate::llama::{Llama, Model, Observer, Tensor};
@@ -70,6 +70,8 @@ enum Mode {
     Moment,
     /// Add up the tokens of a batch that are marked.
     Sum { counts: Vec<bool>, sums: Sums },
+    /// Keep the stream after one layer for every token of a batch, one row after another.
+    Stream { layer: usize, rows: Vec<f32> },
 }
 
 struct Capture {
@@ -101,10 +103,17 @@ impl Observer for Capture {
                 name == self.source || [PICKED, ATTENTION, HEADS, RESIDUAL].contains(&name)
             }
             Mode::Sum { .. } => name == self.source || [PICKED, HEADS].contains(&name),
+            // Only the one layer asked for, and only the stream leaving it.
+            Mode::Stream { layer: want, .. } => name == RESIDUAL && layer == *want,
         }
     }
 
     fn see(&mut self, name: &str, layer: usize, tensor: &Tensor) {
+        if let Mode::Stream { rows, .. } = &mut self.mode {
+            // Every row, not only the last: a whole batch is kept in one go.
+            tensor.rows::<f32>(&mut self.buffer, |_, _, row| rows.extend(row));
+            return;
+        }
         let Some(body) = &self.body else { return };
         let (units, heads) = (body.units, body.heads);
         let first = layer * units;
@@ -355,6 +364,40 @@ impl Replay {
     }
 
     /// Reads one token and keeps everything.
+    /// Reads a run of tokens and hands over the stream leaving one layer for each of them, a
+    /// batch at a time. Reading a batch in one pass is far cheaper than reading its tokens one
+    /// after another, which is what makes gathering a large number of them bearable.
+    ///
+    /// The window is cleared whenever it would overflow, so the tokens are read as a series of
+    /// windows rather than one unbroken run.
+    pub fn stream(
+        &mut self,
+        tokens: &[i32],
+        layer: usize,
+        mut hear: impl FnMut(&[f32], usize) -> Result<()>,
+    ) -> Result<()> {
+        for part in tokens.chunks(BATCH) {
+            if self.read.len() + part.len() > CONTEXT {
+                self.rewind(0)?;
+            }
+            let capture = self.model.observer();
+            capture.mode = Mode::Stream {
+                layer,
+                rows: Vec::new(),
+            };
+            let at = self.read.len();
+            self.model.read(part, at, false)?;
+            self.read.extend(part);
+            let Mode::Stream { rows, .. } = &mut self.model.observer().mode else {
+                bail!("the capture was changed under us");
+            };
+            let kept = std::mem::take(rows);
+            hear(&kept, part.len())?;
+        }
+        self.model.observer().mode = Mode::Off;
+        Ok(())
+    }
+
     pub fn look(&mut self, token: i32) -> Result<Reading<'_>> {
         let position = self.read.len();
         let capture = self.model.observer();

@@ -10,3 +10,9 @@ evidence/
 
 # A copy of the program for the standing crawl, so it never collides with the service.
 research/bin/
+
+# The fetched corpus: reproducible from research/corpus.py, not worth committing.
+corpus/
+
+# Captured activations and trained dictionaries: large, and remade from research/.
+sae/

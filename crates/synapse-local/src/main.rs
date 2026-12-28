@@ -15,7 +15,8 @@ mod server;
 mod shelf;
 mod swap;
 
-use std::io::Write;
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
@@ -61,6 +62,22 @@ enum Task {
     Certainty { model: String, question: String },
     /// Read one piece of text and show what each layer would have said next.
     Lens { model: String, text: String },
+    /// Read a corpus and keep the stream leaving one layer, for training a dictionary on.
+    Capture {
+        model: String,
+        /// Which layer's outgoing stream to keep. Counted from 0.
+        #[arg(long)]
+        layer: usize,
+        /// A file of plain text to read.
+        #[arg(long)]
+        text: PathBuf,
+        /// Where to put the stream and the note that says where it came from.
+        #[arg(long)]
+        out: PathBuf,
+        /// Stop after this many tokens. 0 reads the lot.
+        #[arg(long, default_value_t = 0)]
+        tokens: usize,
+    },
     /// List every result the engine exposes while reading one token, with its shape.
     Names { model: String },
     /// Ask one question twice with a detail swapped. Put {} where the word goes.
@@ -96,6 +113,38 @@ enum Task {
     },
     /// Chat without the page, and compare Ollama's probabilities with the replay's.
     Check { models: Vec<String> },
+}
+
+/// One number in half precision, as the sixteen bits that hold it. Written by hand because
+/// half precision is not yet a type the language offers.
+fn half(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let mut exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+    let mantissa = bits & 0x007f_ffff;
+    if exponent >= 0x1f {
+        // Too large to hold, or already not a number.
+        return sign | 0x7c00 | u16::from(mantissa != 0 && (bits >> 23) & 0xff == 0xff) << 9;
+    }
+    if exponent <= 0 {
+        // Too small to hold with an exponent of its own; nearest is zero.
+        if exponent < -10 {
+            return sign;
+        }
+        let mantissa = mantissa | 0x0080_0000;
+        let shift = (14 - exponent) as u32;
+        let rounded = (mantissa >> shift) + ((mantissa >> (shift - 1)) & 1);
+        return sign | rounded as u16;
+    }
+    let rounded = (mantissa >> 13) + ((mantissa >> 12) & 1);
+    if rounded > 0x3ff {
+        exponent += 1;
+        if exponent >= 0x1f {
+            return sign | 0x7c00;
+        }
+        return sign | ((exponent as u16) << 10);
+    }
+    sign | ((exponent as u16) << 10) | rounded as u16
 }
 
 fn main() -> Result<()> {
@@ -137,6 +186,74 @@ fn main() -> Result<()> {
                 claim.text.trim()
             );
         }
+        return Ok(());
+    }
+    if let Some(Task::Capture {
+        model,
+        layer,
+        text,
+        out,
+        tokens,
+    }) = args.task
+    {
+        shelf.fetch_engine(&mut |_| Ok(()))?;
+        let llama = Arc::new(Llama::load(&shelf.engine())?);
+        let tag = ollama.models()?.into_iter().find(|t| t.name == model);
+        let tag = tag.with_context(|| format!("Ollama has no model called {model}"))?;
+        let lesson = shelf.load(&tag.digest)?;
+        let file = shelf.weights(&lesson.about.file);
+        let mut replay = replay::Replay::load(&llama, &file)?;
+        let body = replay.body().clone();
+        ensure!(
+            layer < body.layers,
+            "that model has {} layers, counted from 0",
+            body.layers
+        );
+        let text = std::fs::read_to_string(&text)
+            .with_context(|| format!("no text to read at {}", text.display()))?;
+        let mut wanted = replay.tokens(&text, true)?;
+        if tokens > 0 {
+            wanted.truncate(tokens);
+        }
+        std::fs::create_dir_all(&out)?;
+        let stream_at = out.join("stream.f16");
+        let mut writing = BufWriter::new(File::create(&stream_at)?);
+        let started = std::time::Instant::now();
+        let mut kept = 0usize;
+        let mut width = 0usize;
+        println!("{} tokens from layer {layer}", wanted.len());
+        replay.stream(&wanted, layer, |rows, count| {
+            if count > 0 && width == 0 {
+                width = rows.len() / count;
+            }
+            // Half precision: the dictionary does not need more, and it halves the reading
+            // later, which is what the training spends its time on.
+            for value in rows {
+                writing.write_all(&half(*value).to_le_bytes())?;
+            }
+            kept += count;
+            if kept % 8192 < count {
+                let rate = kept as f32 / started.elapsed().as_secs_f32();
+                print!("\r  {kept} tokens, {rate:.0} a second   ");
+                std::io::stdout().flush()?;
+            }
+            Ok(())
+        })?;
+        writing.flush()?;
+        println!("\r  {kept} tokens, {width} wide                    ");
+        let note = serde_json::json!({
+            "model": model,
+            "weights": lesson.about.file,
+            "engine": llama::RELEASE,
+            "tool": env!("CARGO_PKG_VERSION"),
+            "layer": layer,
+            "width": width,
+            "tokens": kept,
+            "stored": "f16, one token after another, each of `width` numbers",
+            "at": record::now()?,
+        });
+        std::fs::write(out.join("about.json"), serde_json::to_vec_pretty(&note)?)?;
+        println!("  {} and about.json written", stream_at.display());
         return Ok(());
     }
     if let Some(Task::Lens { model, text }) = args.task {
@@ -468,5 +585,41 @@ fn open_browser(address: &str) {
     };
     if opened.is_err() {
         println!("Open {address} in a browser.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::half;
+
+    /// Turns the bits back into an ordinary number, so what was written can be checked.
+    fn whole(bits: u16) -> f32 {
+        let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let exponent = ((bits >> 10) & 0x1f) as i32;
+        let mantissa = (bits & 0x3ff) as f32;
+        match exponent {
+            0 => sign * mantissa / 1024.0 * 2f32.powi(-14),
+            0x1f => sign * f32::INFINITY,
+            _ => sign * (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
+        }
+    }
+
+    #[test]
+    fn numbers_survive_being_halved() {
+        for value in [
+            0.0f32, 1.0, -1.0, 0.5, -0.25, 3.2515, -2.6181, 65504.0, 1e-5,
+        ] {
+            let back = whole(half(value));
+            let room = value.abs() * 1e-3 + 1e-7;
+            assert!((back - value).abs() <= room, "{value} came back as {back}");
+        }
+    }
+
+    #[test]
+    fn what_is_too_large_or_too_small_is_said_so() {
+        assert!(whole(half(1e30)).is_infinite());
+        assert_eq!(whole(half(0.0)), 0.0);
+        assert_eq!(whole(half(-0.0)), 0.0);
+        assert_eq!(whole(half(1e-12)), 0.0);
     }
 }
