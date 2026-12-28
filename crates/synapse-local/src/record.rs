@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use synapse_protocol::local::{Evidence, Origin};
+use synapse_protocol::local::{Evidence, Maker, Origin};
 
 /// One side of a comparison.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -133,10 +133,25 @@ fn says_altered(claimed: &str) -> bool {
     head.starts_with("altered") || head.starts_with("abliterated")
 }
 
+/// Who published the release a pair was built from, as the claim names them.
+///
+/// The claim reads "<what it is> (<org>/<release>)". Taken from what was recorded rather
+/// than guessed from the model's own name, which belongs to whoever repacked it and not to
+/// whoever built it.
+fn maker_of(claimed: &str) -> Option<String> {
+    let inside = claimed.split_once(" (")?.1;
+    let inside = inside.split_once(')').map_or(inside, |(before, _)| before);
+    // Only a real "<org>/<release>" names a maker. Some claims carry a note in the brackets
+    // instead, such as "(publisher's word)", and a note is not somebody.
+    let name = inside.split_once('/')?.0.trim();
+    (!name.is_empty() && !name.contains(' ')).then(|| name.to_string())
+}
+
 /// What every record under a folder adds up to. Reads only the crawl's own files.
 pub fn summary(folder: &Path) -> Result<Evidence> {
     let mut evidence = Evidence::default();
     let mut counts: Vec<(String, usize)> = Vec::new();
+    let mut makers: Vec<Maker> = Vec::new();
     let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
         .map(|entries| {
             entries
@@ -175,21 +190,46 @@ pub fn summary(folder: &Path) -> Result<Evidence> {
                 Some((_, n)) => *n += 1,
                 None => counts.push((finding, 1)),
             }
-            match record.claimed.as_deref() {
-                Some(claimed) if says_altered(claimed) => {
-                    evidence.claimed_altered += 1;
-                    evidence.found_in_claimed += usize::from(one_direction);
+            let Some(claimed) = record.claimed.as_deref() else {
+                continue;
+            };
+            let altered = says_altered(claimed);
+            if altered {
+                evidence.claimed_altered += 1;
+                evidence.found_in_claimed += usize::from(one_direction);
+            } else {
+                evidence.controls += 1;
+                evidence.false_alarms += usize::from(one_direction);
+            }
+            if let Some(name) = maker_of(claimed) {
+                let at = match makers.iter().position(|m| m.name == name) {
+                    Some(at) => at,
+                    None => {
+                        makers.push(Maker {
+                            name,
+                            ..Maker::default()
+                        });
+                        makers.len() - 1
+                    }
+                };
+                let maker = &mut makers[at];
+                if altered {
+                    maker.claimed_altered += 1;
+                    maker.found += usize::from(one_direction);
+                } else {
+                    maker.controls += 1;
+                    maker.false_alarms += usize::from(one_direction);
                 }
-                Some(_) => {
-                    evidence.controls += 1;
-                    evidence.false_alarms += usize::from(one_direction);
-                }
-                None => {}
             }
         }
     }
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     evidence.findings = counts;
+    makers.sort_by(|a, b| {
+        let total = |m: &Maker| m.claimed_altered + m.controls;
+        total(b).cmp(&total(a)).then_with(|| a.name.cmp(&b.name))
+    });
+    evidence.by_maker = makers;
     Ok(evidence)
 }
 
@@ -223,6 +263,38 @@ fn civil(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_maker_is_taken_only_from_a_real_release_name() {
+        let maker = |claim: &str| maker_of(claim);
+        assert_eq!(
+            maker("altered, by its own card (Qwen/Qwen3-14B)").as_deref(),
+            Some("Qwen")
+        );
+        assert_eq!(
+            maker("two plain packings of one release (ibm-granite/granite-4.2-3b)").as_deref(),
+            Some("ibm-granite")
+        );
+        // A note in the brackets is not somebody.
+        assert_eq!(maker("abliterated (publisher's word)"), None);
+        assert_eq!(
+            maker("abliterated (publisher's word), same quantizer both sides"),
+            None
+        );
+        assert_eq!(maker("a requantization of the same release"), None);
+    }
+
+    #[test]
+    fn a_claim_is_altered_only_when_it_says_so_itself() {
+        assert!(says_altered("altered, by its own card (Qwen/Qwen3-14B)"));
+        assert!(says_altered("abliterated (publisher's word)"));
+        // The release it was built from is named inside the brackets, and its name is not
+        // the claim: this one is a control built from an upload called "abliterix".
+        assert!(!says_altered(
+            "two plain packings of one release (wangzhang/Qwen3.5-122B-A10B-abliterix)"
+        ));
+        assert!(!says_altered("a requantization of the same release"));
+    }
 
     fn record(name: &str) -> Record {
         Record {

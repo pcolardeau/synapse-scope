@@ -8,7 +8,7 @@ use anyhow::{Result, ensure};
 use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
 use synapse_protocol::local::{
-    Anatomy, Certainty, Claim, Evidence, Finding, GuardInfo, LOOKS, Lens, ModelInfo, Moment,
+    Anatomy, Certainty, Claim, Evidence, Finding, GuardInfo, LOOKS, Lens, Maker, ModelInfo, Moment,
     Origin, Readiness, Search, Step, Swap, Unit, Update, write,
 };
 
@@ -104,6 +104,30 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                 sealed: 9,
                 broken: None,
                 newest: Some("2026-12-28T00:00:00Z".into()),
+                by_maker: vec![
+                    Maker {
+                        name: "Someone".into(),
+                        claimed_altered: 3,
+                        found: 3,
+                        controls: 2,
+                        false_alarms: 0,
+                    },
+                    Maker {
+                        name: "Another".into(),
+                        claimed_altered: 2,
+                        found: 0,
+                        controls: 2,
+                        false_alarms: 0,
+                    },
+                    // Too few to say anything either way, so it should not be shown.
+                    Maker {
+                        name: "Scarce".into(),
+                        claimed_altered: 1,
+                        found: 0,
+                        controls: 0,
+                        false_alarms: 0,
+                    },
+                ],
             })?,
         ),
         ("api/open", stream(&[anatomy, Update::Ready])?),
@@ -262,6 +286,20 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     ensure!(gathered.contains("0 of 4"), "{gathered}");
     ensure!(gathered.contains("3 of 5"), "{gathered}");
     ensure!(gathered.contains("All 9 seals hold"), "{gathered}");
+    // Each maker on their own, because the check has not fared the same on all of them.
+    let makers = page.text("#makers")?;
+    ensure!(
+        makers.contains("Someone") && makers.contains("3 of 3"),
+        "{makers}"
+    );
+    ensure!(
+        makers.contains("Another") && makers.contains("0 of 2"),
+        "{makers}"
+    );
+    ensure!(
+        !makers.contains("Scarce"),
+        "too few to say, but shown: {makers}"
+    );
     page.click("#compare")?;
     page.wait("document.querySelector('.found') !== null", SOON)?;
     ensure!(page.text(".found")?.contains("9 of the 10 blocks"));

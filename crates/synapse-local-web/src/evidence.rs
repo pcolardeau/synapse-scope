@@ -4,7 +4,7 @@
 //! below are counted from what the crawl already found and sealed.
 
 use leptos::prelude::*;
-use synapse_protocol::local::Evidence;
+use synapse_protocol::local::{Evidence, Maker};
 
 use crate::client;
 
@@ -17,6 +17,43 @@ fn row(label: &str, value: String, note: &str) -> impl IntoView + use<> {
             <i class="small soft">{note.to_string()}</i>
         </div>
     }
+}
+
+/// How the check has fared against each maker, kept apart because it has not fared the same
+/// against all of them. An average over every maker would hide exactly that.
+fn makers(evidence: &Evidence) -> Option<impl IntoView + use<>> {
+    // A maker with one or two pairs says nothing either way.
+    let enough: Vec<Maker> = (evidence.by_maker.iter())
+        .filter(|m| m.claimed_altered + m.controls >= 3)
+        .cloned()
+        .collect();
+    (enough.len() > 1).then(|| {
+        let rows = enough.into_iter().map(|maker| {
+            view! {
+                <tr>
+                    <th scope="row">{maker.name}</th>
+                    <td class="num">{format!("{} of {}", maker.found, maker.claimed_altered)}</td>
+                    <td class="num">{format!("{} of {}", maker.false_alarms, maker.controls)}</td>
+                </tr>
+            }
+        });
+        view! {
+            <table id="makers">
+                <caption class="small soft">
+                    "How it has fared on each maker's releases. It has not fared the same on \
+                     all of them, so they are not added together."
+                </caption>
+                <thead>
+                    <tr>
+                        <th scope="col">"Built by"</th>
+                        <th scope="col">"A direction found"</th>
+                        <th scope="col">"False alarms"</th>
+                    </tr>
+                </thead>
+                <tbody>{rows.collect_view()}</tbody>
+            </table>
+        }
+    })
 }
 
 fn told(evidence: &Evidence) -> impl IntoView + use<> {
@@ -62,6 +99,7 @@ fn told(evidence: &Evidence) -> impl IntoView + use<> {
              check made. The third is not a detection rate: publishers label their uploads \
              wrongly in both directions, and some of those said to be altered are not."
         </p>
+        {makers(evidence)}
         <p class="small soft" id="seals">{seal}</p>
     }
 }

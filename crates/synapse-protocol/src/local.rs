@@ -178,6 +178,20 @@ pub enum Finding {
     Unrelated,
 }
 
+/// How the check has fared against one maker's releases.
+///
+/// Kept apart because it has not fared the same against all of them, and an average over
+/// every maker would hide that.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Maker {
+    /// Who published the release the pair was built from, as the claim names them.
+    pub name: String,
+    pub claimed_altered: usize,
+    pub found: usize,
+    pub controls: usize,
+    pub false_alarms: usize,
+}
+
 /// What the records gathered by the crawl add up to. Read-only: the page never writes one.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Evidence {
@@ -200,6 +214,8 @@ pub struct Evidence {
     pub broken: Option<usize>,
     /// The newest record's time, as it was written.
     pub newest: Option<String>,
+    /// The same counts for each maker on their own, commonest first.
+    pub by_maker: Vec<Maker>,
 }
 
 /// How the search for a shared direction went, whether or not one was found. Kept so that a

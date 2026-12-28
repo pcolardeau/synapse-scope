@@ -115,3 +115,10 @@ blockquote { margin: 8px 0 0; padding: 10px 14px; max-width: 68ch; background: v
 .tally b { font-size: 22px; font-weight: 600; color: var(--pop); }
 .tally i { grid-column: 2; font-style: normal; }
 #gathered #seals { margin-top: 10px; }
+
+/* How the check has fared on each maker. Counts line up under one another to be compared. */
+#makers { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+#makers caption { caption-side: bottom; margin-top: 8px; text-align: left; }
+#makers th, #makers td { padding: 5px 0; text-align: right; border-bottom: 1px solid var(--line); }
+#makers th[scope="row"] { text-align: left; font-weight: 500; }
+#makers thead th { color: var(--soft); font-weight: 500; font-size: 13px; }
