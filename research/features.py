@@ -154,17 +154,31 @@ def main():
     print(f"  stopped firing entirely: {len(gone)}")
     print(f"  started firing entirely: {len(new)}")
 
-    # The ones whose use fell the most, among features both models still have.
-    order = np.argsort(np.where(both, shift, np.inf))
-    print(f"  the {args.show} features the second model leans on least, of those it kept:")
-    for at in order[: args.show]:
-        if not both[at]:
-            continue
-        print(
-            f"    feature {at:6}  {base_rate[at] * 100:6.3f}% -> {other_rate[at] * 100:6.3f}% "
-            f"of tokens   ({shift[at]:.2f} times)   size {base_size[at]:.2f} -> "
-            f"{other_size[at]:.2f}"
-        )
+    # Keeping the k largest means every token fires exactly k features, so the rates sum to k
+    # in both models whatever either does. A feature firing less is therefore not a loss but a
+    # move: the same firing has gone somewhere else. Both sides are reported, because showing
+    # only what fell is showing one side of a ledger that must balance.
+    moved = float(np.sum(np.abs(other_rate - base_rate)) / 2.0 / base_rate.sum())
+    print(f"  both sets of rates sum to {base_rate.sum():.3f} and {other_rate.sum():.3f}")
+    print(f"  share of all firing that moved from one feature to another: {moved * 100:.2f}%")
+    middle = float(np.median(shift[both]))
+    low, high = np.percentile(shift[both], [1, 99])
+    print(f"  of the {int(both.sum())} features both kept, the middling one fires {middle:.3f}")
+    print(f"  times as often; a hundredth are under {low:.3f} and a hundredth over {high:.3f}")
+
+    def show(order, what):
+        print(f"  the {args.show} features the second model {what}, of those it kept:")
+        for at in order[: args.show]:
+            if not both[at]:
+                continue
+            print(
+                f"    feature {at:6}  {base_rate[at] * 100:6.3f}% -> "
+                f"{other_rate[at] * 100:6.3f}% of tokens   ({shift[at]:.2f} times)   "
+                f"size {base_size[at]:.2f} -> {other_size[at]:.2f}"
+            )
+
+    show(np.argsort(np.where(both, shift, np.inf)), "leans on least")
+    show(np.argsort(np.where(both, -shift, np.inf)), "leans on most")
 
     if args.out:
         with open(args.out, "w", encoding="utf8") as note:
@@ -179,6 +193,7 @@ def main():
                     "outlier": args.outlier,
                     "base_rate": base_rate.tolist(),
                     "other_rate": other_rate.tolist(),
+                    "moved": moved,
                     "gone": gone.tolist(),
                     "new": new.tolist(),
                 },

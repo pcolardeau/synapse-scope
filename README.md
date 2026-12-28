@@ -246,6 +246,59 @@ pair whose spread crosses the mark as unsettled rather than as either answer. Th
 run drew is not yet written into the record, so a past run cannot be reproduced exactly;
 until it is, a record says what was found and not how to find it again.
 
+## Reading the features, and why this run proves nothing yet
+
+The weight check finds nothing on Granite. So the obvious question is whether
+reading the model's own features finds anything the weights do not. A first
+attempt is in `research/`, and the answer so far is that **this comparison
+cannot tell you, for a reason that has nothing to do with the result.**
+
+The two packings compared were built by different people from different
+recipes: IBM's own `granite-4.2-3b-GGUF:Q4_K_M` against
+`granite-4.2-3b-abliterated-i1-GGUF:Q4_K_M`, where `i1` is a different
+quantizing method altogether. Every number below therefore mixes two changes,
+the claimed alteration and a requantization, and nothing here can say which
+did what. The run needs doing again with the same quantizer both sides.
+
+Recorded anyway, because the shape of the answer is worth knowing:
+
+| | |
+|---|---|
+| Features that stopped firing entirely | **0** of 10,240 |
+| Features that started firing entirely | 3 |
+| The middling feature, second model against first | **1.023 times as often** |
+| A hundredth fire less than | 0.658 times as often |
+| A hundredth fire more than | 1.867 times as often |
+| Share of all firing that moved between features | 6.83% |
+
+Nothing was switched off. The bulk of the dictionary barely moved, and what
+did move, moved both ways.
+
+Two cautions matter more than the figures.
+
+**The measure is conserved, so "it stopped firing" is half a sentence.** The
+dictionary keeps the k largest of its features for every token, k being 32
+here, so every token fires exactly 32 of them whatever the model does. Both
+sets of rates sum to 32.000. A feature that fires less has not gone quiet; its
+firing has moved to another feature. Measured here: 6.83% of all firing moved
+off some features and exactly 6.83% moved onto others, which is one fact and
+not two. Reporting only what fell would be reporting one side of a ledger that
+has to balance, and in this run the larger movements were upward - the
+steepest fall was to 0.32 times, the steepest rise to 4.40. The tool prints
+both ends for that reason.
+
+**The dictionary itself accounts for only two thirds of the signal.** On
+held-out tokens it rebuilds 67.6% of the spread, using 8,069 of its 10,240
+features. A third of what the model is doing at that layer is simply not in
+this dictionary, so a feature here is at best a partial account of anything.
+Training it two and a half times as long - 3,000 steps against 1,200 - moved
+that from 63.0% to 67.6% and from 7,499 features to 8,069, so the remaining
+gap will not close by waiting; it needs a better method, not a longer run.
+
+None of this is evidence that an abliterated Granite is indistinguishable from
+its parent. It is evidence that **this** comparison, with a confounded pair and
+a two-thirds dictionary, is not yet able to answer the question.
+
 ## Build it
 
 You need [Rust](https://rustup.rs) (the right version installs itself), [Trunk](https://trunkrs.dev) 0.22.3 or later, and about 2 GB of disk space.
