@@ -23,7 +23,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from sae import Dictionary, stream_of, usual_size  # noqa: E402
+from sae import Dictionary, measure, stream_of, usual_size  # noqa: E402
 
 
 def dictionary_from(folder):
@@ -149,6 +149,18 @@ def main():
     shift = np.zeros(book.features)
     shift[both] = other_rate[both] / np.maximum(base_rate[both], 1e-12)
 
+    # How much of each stream this dictionary accounts for at all. It was trained on one
+    # model, and if it fits the other far worse then a difference between the two features
+    # may be the dictionary's poor fit to the second rather than anything the model did.
+    held = min(8192, count // 4)
+    base_fit, base_used = measure(book, base_rows, count - held, held, 1024, ceilings[0])
+    other_fit, other_used = measure(book, other_rows, count - held, held, 1024, ceilings[1])
+    print(f"  of the first it rebuilds  {base_fit * 100:.1f}% of the spread, {base_used} features")
+    print(f"  of the second it rebuilds {other_fit * 100:.1f}% of the spread, {other_used} features")
+    if abs(base_fit - other_fit) > 0.05:
+        print("  THESE DIFFER BY MORE THAN FIVE POINTS: the dictionary suits one better than")
+        print("  the other, so read any difference below as partly its own misfit")
+
     print(f"  in use in the first: {int((base_fires >= floor).sum())}")
     print(f"  in use in the second: {int((other_fires >= floor).sum())}")
     print(f"  stopped firing entirely: {len(gone)}")
@@ -194,6 +206,8 @@ def main():
                     "base_rate": base_rate.tolist(),
                     "other_rate": other_rate.tolist(),
                     "moved": moved,
+                    "base_rebuilt": base_fit,
+                    "other_rebuilt": other_fit,
                     "gone": gone.tolist(),
                     "new": new.tolist(),
                 },
