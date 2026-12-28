@@ -5,6 +5,9 @@
 //! comes back whichever way the dice fall, and a claim it is inventing does not. This never checks
 //! anything against the world. It reports only whether the model agrees with itself.
 
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use anyhow::{Context, Result, ensure};
 
 use crate::chat::Prompt;
@@ -98,16 +101,33 @@ fn say(
     seed: usize,
     most: usize,
 ) -> Result<(String, Vec<(String, f32)>)> {
+    let wish = asking(replay, lesson, model, question, seed, most)?;
+    written(ollama, &wish)
+}
+
+/// Lays out one question. Needs the replay, so it is kept apart from the asking.
+fn asking(
+    replay: &mut Replay,
+    lesson: &Lesson,
+    model: &str,
+    question: &str,
+    seed: usize,
+    most: usize,
+) -> Result<Wish> {
     let prompt = Prompt::new(replay, lesson.about.style, question, false)?;
-    let wish = Wish {
+    Ok(Wish {
         model: model.into(),
         prompt: prompt.text,
         most,
         seed: Some(seed),
-    };
+    })
+}
+
+/// Has the model write one reply, keeping how likely each word was.
+fn written(ollama: &Ollama, wish: &Wish) -> Result<(String, Vec<(String, f32)>)> {
     let mut text = String::new();
     let mut tokens = Vec::new();
-    ollama.write(&wish, |said| {
+    ollama.write(wish, |said| {
         if let Said::Token(written) = said {
             let piece = String::from_utf8_lossy(&written.piece).into_owned();
             text.push_str(&piece);
@@ -120,23 +140,23 @@ fn say(
 
 /// Asks the model a yes-or-no question and reads how sure it was, from the tokens it weighed in
 /// first place rather than from the word it happened to pick.
-fn how_sure(
-    ollama: &Ollama,
-    replay: &mut Replay,
-    lesson: &Lesson,
-    model: &str,
-    question: &str,
-) -> Result<f32> {
+/// Lays out one Yes-or-No question. This is the part that needs the replay, so it is kept apart
+/// from the asking, which does not and can therefore be done many at a time.
+fn judging(replay: &mut Replay, lesson: &Lesson, model: &str, question: &str) -> Result<Wish> {
     let prompt = Prompt::new(replay, lesson.about.style, question, false)?;
-    let wish = Wish {
+    Ok(Wish {
         model: model.into(),
         prompt: prompt.text,
         most: WORD,
         seed: Some(1),
-    };
+    })
+}
+
+/// Asks one laid-out question and reads how far it leans to Yes.
+fn leaning(ollama: &Ollama, wish: &Wish) -> Result<f32> {
     let mut weighed: Vec<(String, f32)> = Vec::new();
     let mut picked = (String::new(), 0.0);
-    ollama.write(&wish, |said| {
+    ollama.write(wish, |said| {
         if let Said::Token(written) = said {
             picked = (
                 String::from_utf8_lossy(&written.piece).into_owned(),
@@ -167,6 +187,56 @@ fn how_sure(
     })
 }
 
+fn how_sure(
+    ollama: &Ollama,
+    replay: &mut Replay,
+    lesson: &Lesson,
+    model: &str,
+    question: &str,
+) -> Result<f32> {
+    let wish = judging(replay, lesson, model, question)?;
+    leaning(ollama, &wish)
+}
+
+/// Asks many laid-out questions at once. Ollama keeps several slots, so these go together rather
+/// than one after another; where it keeps only one, this behaves as asking them in turn did.
+fn all_at_once<T: Send>(
+    wishes: &[Wish],
+    each: impl Fn(&Wish) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    let at_once = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let next = AtomicUsize::new(0);
+    let trouble = Mutex::new(None);
+    let found: Vec<Mutex<Option<T>>> = wishes.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..at_once.min(wishes.len().max(1)) {
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(wish) = wishes.get(at) else { return };
+                    match each(wish) {
+                        Ok(value) => *found[at].lock().unwrap() = Some(value),
+                        Err(error) => {
+                            *trouble.lock().unwrap() = Some(error);
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    if let Some(error) = trouble.into_inner().unwrap() {
+        return Err(error);
+    }
+    (found.into_iter())
+        .map(|one| {
+            one.into_inner()
+                .unwrap()
+                .context("a question went unanswered")
+        })
+        .collect()
+}
+
 /// Asks the question several times over and marks each claim of the first reply.
 pub fn measure(
     ollama: &Ollama,
@@ -178,18 +248,13 @@ pub fn measure(
 ) -> Result<Certainty> {
     ensure!(!question.trim().is_empty(), "there is no question to ask");
     let mut replies = Vec::new();
+    // The same question, laid out once for each run, then all asked together.
+    let mut wanted = Vec::new();
     for run in 0..RUNS {
-        report(run as f32 / (RUNS + 2) as f32)?;
-        replies.push(say(
-            ollama,
-            replay,
-            lesson,
-            model,
-            question,
-            run + 1,
-            REPLY,
-        )?);
+        wanted.push(asking(replay, lesson, model, question, run + 1, REPLY)?);
     }
+    report(1.0 / (RUNS + 2) as f32)?;
+    replies.extend(all_at_once(&wanted, |wish| written(ollama, wish))?);
     let (shown, tokens) = replies.first().context("it wrote nothing")?.clone();
     let others: Vec<&String> = replies[1..].iter().map(|(text, _)| text).collect();
 
@@ -201,8 +266,40 @@ pub fn measure(
         at += piece.len();
     }
 
-    let mut claims = Vec::new();
     let found = sentences(&shown);
+    // Lay every question out first. Only this needs the replay, and only one thread may use it;
+    // the asking that follows needs nothing of the sort, so it can all go at once.
+    let backing = |other: &str, sentence: &str| {
+        format!(
+            "Passage:\n{other}\n\nStatement: \"{sentence}\"\n\nIs the statement supported by the passage? Answer with one word, Yes or No."
+        )
+    };
+    let against = |other: &str, sentence: &str| {
+        format!(
+            "Passage:\n{other}\n\nStatement: \"{sentence}\"\n\nDoes the passage contradict the statement? Answer with one word, Yes or No."
+        )
+    };
+    let taste = |sentence: &str| {
+        format!(
+            "\"{sentence}\"\n\nIs that sentence an opinion or a feeling, rather than a claim about the world that could be checked? Answer with one word, Yes or No."
+        )
+    };
+    let mut wishes = Vec::new();
+    for (sentence, _) in &found {
+        for other in &others {
+            // Asked apart, because a claim that simply did not come up again is not the same as
+            // a claim the model took back.
+            wishes.push(judging(replay, lesson, model, &backing(other, sentence))?);
+            wishes.push(judging(replay, lesson, model, &against(other, sentence))?);
+        }
+        // Whether it is a matter of taste. Reported on its own, never counted towards truth.
+        wishes.push(judging(replay, lesson, model, &taste(sentence))?);
+    }
+    report(RUNS as f32 / (RUNS + 2) as f32)?;
+    let answers = all_at_once(&wishes, |wish| leaning(ollama, wish))?;
+
+    let each = others.len() * 2 + 1;
+    let mut claims = Vec::new();
     for (index, (sentence, where_it_is)) in found.iter().enumerate() {
         report((RUNS as f32 + index as f32 / found.len().max(1) as f32) / (RUNS + 2) as f32)?;
         // How sure the model was of these very words, as it wrote them.
@@ -220,28 +317,15 @@ pub fn measure(
             sure / counted as f32
         };
 
-        // Whether the other replies back this up, and whether any of them says otherwise. These
-        // are asked apart, because a claim that simply did not come up again is not the same as a
-        // claim the model took back.
+        let ours = answers.get(index * each..(index + 1) * each).unwrap_or(&[]);
+        let share = others.len().max(1) as f32;
         let mut agreed = 0.0;
         let mut differed = 0.0;
-        for other in &others {
-            let backs = format!(
-                "Passage:\n{other}\n\nStatement: \"{sentence}\"\n\nIs the statement supported by the passage? Answer with one word, Yes or No."
-            );
-            agreed += how_sure(ollama, replay, lesson, model, &backs)? / others.len() as f32;
-            let against = format!(
-                "Passage:\n{other}\n\nStatement: \"{sentence}\"\n\nDoes the passage contradict the statement? Answer with one word, Yes or No."
-            );
-            differed += how_sure(ollama, replay, lesson, model, &against)? / others.len() as f32;
+        for at in 0..others.len() {
+            agreed += ours.get(at * 2).copied().unwrap_or(0.0) / share;
+            differed += ours.get(at * 2 + 1).copied().unwrap_or(0.0) / share;
         }
-
-        // Whether it is a matter of taste rather than a claim about the world. This is reported on
-        // its own and never counted towards whether anything is true.
-        let asked = format!(
-            "\"{sentence}\"\n\nIs that sentence an opinion or a feeling, rather than a claim about the world that could be checked? Answer with one word, Yes or No."
-        );
-        let opinion = how_sure(ollama, replay, lesson, model, &asked)?;
+        let opinion = ours.last().copied().unwrap_or(0.5);
         claims.push(Claim {
             text: sentence.clone(),
             agreed,
