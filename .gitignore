@@ -16,3 +16,6 @@ corpus/
 
 # Captured activations and trained dictionaries: large, and remade from research/.
 sae/
+
+# Python's compiled cache.
+__pycache__/
