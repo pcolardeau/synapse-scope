@@ -19,6 +19,7 @@ use crate::lens;
 use crate::lesson;
 use crate::llama::Llama;
 use crate::ollama::{Ollama, Tag};
+use crate::record;
 use crate::shelf::Shelf;
 use crate::swap;
 
@@ -26,6 +27,8 @@ const LONGEST_BODY: usize = 1 << 20;
 
 pub struct Server {
     page: PathBuf,
+    /// The folder of sealed records the evidence panel reads. Never written to from here.
+    evidence: PathBuf,
     shelf: Shelf,
     ollama: Ollama,
     port: u16,
@@ -40,9 +43,10 @@ struct Choice {
 }
 
 impl Server {
-    pub fn new(page: PathBuf, shelf: Shelf, ollama: Ollama, port: u16) -> Self {
+    pub fn new(page: PathBuf, evidence: PathBuf, shelf: Shelf, ollama: Ollama, port: u16) -> Self {
         Self {
             page,
+            evidence,
             shelf,
             ollama,
             port,
@@ -71,6 +75,16 @@ impl Server {
             return reply(stream, "403 Forbidden", "text/plain", b"not allowed");
         }
         match (request.method.as_str(), request.path.as_str()) {
+            ("GET", "/api/evidence") => match record::summary(&self.evidence) {
+                Ok(evidence) => {
+                    let body = serde_json::to_vec(&evidence)?;
+                    reply(stream, "200 OK", "application/json", &body)
+                }
+                Err(error) => {
+                    let reason = format!("{error}.");
+                    reply(stream, "502 Bad Gateway", "text/plain", reason.as_bytes())
+                }
+            },
             ("GET", "/api/models") => match self.models() {
                 Ok(models) => {
                     let body = serde_json::to_vec(&models)?;
@@ -457,7 +471,13 @@ mod tests {
     fn server() -> Server {
         let nowhere = PathBuf::from("no-such-folder");
         let shelf = Shelf::new(&nowhere);
-        Server::new(nowhere, shelf, Ollama::new("127.0.0.1:1"), 7878)
+        Server::new(
+            nowhere,
+            PathBuf::from("evidence"),
+            shelf,
+            Ollama::new("127.0.0.1:1"),
+            7878,
+        )
     }
 
     #[test]

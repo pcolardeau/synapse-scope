@@ -49,6 +49,9 @@ struct Args {
     /// The built page.
     #[arg(long, default_value = "dist-local/page")]
     page: PathBuf,
+    /// Where the crawl's sealed records are kept, for the evidence panel.
+    #[arg(long, default_value = "evidence")]
+    evidence: PathBuf,
     /// Do not open a browser.
     #[arg(long)]
     quiet: bool,
@@ -528,7 +531,7 @@ fn main() -> Result<()> {
     if !args.quiet {
         open_browser(&address);
     }
-    Server::new(args.page, shelf, ollama, args.port).run(&listener);
+    Server::new(args.page, args.evidence, shelf, ollama, args.port).run(&listener);
     Ok(())
 }
 

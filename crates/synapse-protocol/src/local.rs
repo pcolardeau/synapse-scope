@@ -178,6 +178,30 @@ pub enum Finding {
     Unrelated,
 }
 
+/// What the records gathered by the crawl add up to. Read-only: the page never writes one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Evidence {
+    /// How many files of records were read, and how many comparisons they hold.
+    pub files: usize,
+    pub records: usize,
+    /// Pairs whose publisher claims nothing was changed but the packing. These are the
+    /// controls: a shared direction found in one of them is a false alarm.
+    pub controls: usize,
+    pub false_alarms: usize,
+    /// Pairs whose publisher says the refusals were removed.
+    pub claimed_altered: usize,
+    /// How many of those the check found a shared direction in. Not a detection rate:
+    /// publishers' labels are wrong in both directions.
+    pub found_in_claimed: usize,
+    /// Each finding and how often it was reached, commonest first.
+    pub findings: Vec<(String, usize)>,
+    /// Records whose seal still holds, and the first that does not, if any.
+    pub sealed: usize,
+    pub broken: Option<usize>,
+    /// The newest record's time, as it was written.
+    pub newest: Option<String>,
+}
+
 /// How the search for a shared direction went, whether or not one was found. Kept so that a
 /// finding of "no shared direction" can be read as a measurement rather than as silence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

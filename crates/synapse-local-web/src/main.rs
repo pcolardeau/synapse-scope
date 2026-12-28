@@ -2,6 +2,7 @@
 
 mod certainty;
 mod client;
+mod evidence;
 mod guard;
 mod lens;
 mod origin;
@@ -21,6 +22,7 @@ use synapse_protocol::local::{Readiness, Unit};
 
 use certainty::Knows;
 use client::Scope;
+use evidence::Gathered;
 use guard::Guardrail;
 use lens::Layers;
 use origin::Altered;
@@ -304,6 +306,7 @@ fn App() -> impl IntoView {
                     <Biased scope/>
                     <Guardrail scope/>
                     <Altered scope anatomy=anatomy.clone()/>
+                    <Gathered/>
                 </div>
                 <WhatIsReal anatomy/>
             })}

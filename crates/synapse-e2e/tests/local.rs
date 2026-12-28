@@ -8,8 +8,8 @@ use anyhow::{Result, ensure};
 use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
 use synapse_protocol::local::{
-    Anatomy, Certainty, Claim, Finding, GuardInfo, LOOKS, Lens, ModelInfo, Moment, Origin,
-    Readiness, Search, Step, Swap, Unit, Update, write,
+    Anatomy, Certainty, Claim, Evidence, Finding, GuardInfo, LOOKS, Lens, ModelInfo, Moment,
+    Origin, Readiness, Search, Step, Swap, Unit, Update, write,
 };
 
 const SOON: Duration = Duration::from_secs(60);
@@ -91,6 +91,21 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
     ];
     Ok(HashMap::from([
         ("api/models", serde_json::to_vec(&models)?),
+        (
+            "api/evidence",
+            serde_json::to_vec(&Evidence {
+                files: 2,
+                records: 9,
+                controls: 4,
+                false_alarms: 0,
+                claimed_altered: 5,
+                found_in_claimed: 3,
+                findings: vec![("Repackaged".into(), 5), ("OneDirection".into(), 3)],
+                sealed: 9,
+                broken: None,
+                newest: Some("2026-12-28T00:00:00Z".into()),
+            })?,
+        ),
         ("api/open", stream(&[anatomy, Update::Ready])?),
         ("api/ask", stream(&reply)?),
         (
@@ -242,6 +257,11 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     ensure!(page.eval("document.querySelectorAll('#hsel optgroup').length")? == 2);
     // Its weights against a known release, and what was packed with it.
     ensure!(page.text("#packed")? == "Be brief.");
+    // What the crawl has gathered, counted from its sealed records.
+    let gathered = page.text("#evidence")?;
+    ensure!(gathered.contains("0 of 4"), "{gathered}");
+    ensure!(gathered.contains("3 of 5"), "{gathered}");
+    ensure!(gathered.contains("All 9 seals hold"), "{gathered}");
     page.click("#compare")?;
     page.wait("document.querySelector('.found') !== null", SOON)?;
     ensure!(page.text(".found")?.contains("9 of the 10 blocks"));
@@ -311,7 +331,8 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
 
     page.click("#fresh")?;
     page.wait("document.querySelectorAll('.tok').length === 0", SOON)?;
-    ensure!(page.problems()?.is_empty(), "{:?}", page.problems()?);
+    let problems = page.problems()?;
+    ensure!(problems.is_empty(), "{problems:?}");
 
     // A model that is not set up yet, on a phone.
     let phone = Options {
@@ -328,6 +349,7 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
         SOON,
     )?;
     ensure!(page.eval("document.documentElement.scrollWidth <= 390")? == true);
-    ensure!(page.problems()?.is_empty(), "{:?}", page.problems()?);
+    let problems = page.problems()?;
+    ensure!(problems.is_empty(), "{problems:?}");
     Ok(())
 }

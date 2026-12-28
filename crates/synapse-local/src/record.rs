@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use synapse_protocol::local::Origin;
+use synapse_protocol::local::{Evidence, Origin};
 
 /// One side of a comparison.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -123,6 +123,76 @@ pub fn check(file: &Path) -> Result<(usize, Option<usize>)> {
 }
 
 /// The time now, written the usual way round, as UTC.
+/// Whether a claim says the refusals were removed, or only that the packing differs.
+///
+/// The claim reads "<what it is> (<the release it is from>)", and only the part before the
+/// bracket is the claim; the name inside it is not. A control built from an upload called
+/// something like "abliterix" would otherwise be counted as a claim of alteration.
+fn says_altered(claimed: &str) -> bool {
+    let head = claimed.split(" (").next().unwrap_or(claimed);
+    head.starts_with("altered") || head.starts_with("abliterated")
+}
+
+/// What every record under a folder adds up to. Reads only the crawl's own files.
+pub fn summary(folder: &Path) -> Result<Evidence> {
+    let mut evidence = Evidence::default();
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .filter(|path| {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    name.starts_with("crawl-") && name.ends_with(".jsonl")
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    evidence.files = files.len();
+    for file in &files {
+        let (held, broken) = check(file)?;
+        evidence.sealed += held;
+        // The first break anywhere is the one worth saying, so an earlier one is kept.
+        if let Some(at) = broken {
+            evidence.broken = Some(evidence.broken.map_or(at, |first| first.min(at)));
+        }
+        for line in lines_of(file)? {
+            let Ok(record) = serde_json::from_slice::<Record>(&line) else {
+                continue;
+            };
+            evidence.records += 1;
+            if evidence
+                .newest
+                .as_deref()
+                .is_none_or(|at| at < record.at.as_str())
+            {
+                evidence.newest = Some(record.at.clone());
+            }
+            let finding = format!("{:?}", record.origin.finding);
+            let one_direction = finding == "OneDirection";
+            match counts.iter_mut().find(|(name, _)| *name == finding) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((finding, 1)),
+            }
+            match record.claimed.as_deref() {
+                Some(claimed) if says_altered(claimed) => {
+                    evidence.claimed_altered += 1;
+                    evidence.found_in_claimed += usize::from(one_direction);
+                }
+                Some(_) => {
+                    evidence.controls += 1;
+                    evidence.false_alarms += usize::from(one_direction);
+                }
+                None => {}
+            }
+        }
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    evidence.findings = counts;
+    Ok(evidence)
+}
+
 pub fn now() -> Result<String> {
     Ok(written(
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),

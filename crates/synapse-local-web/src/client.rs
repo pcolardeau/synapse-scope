@@ -3,7 +3,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde::Serialize;
-use synapse_protocol::local::{ModelInfo, Reader};
+use synapse_protocol::local::{Evidence, ModelInfo, Reader};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortController, ReadableStreamDefaultReader, RequestInit, Response};
@@ -118,6 +118,20 @@ impl Scope {
 pub async fn models() -> Result<Vec<ModelInfo>, String> {
     let get = async {
         let response = JsFuture::from(window().fetch_with_str("api/models")).await?;
+        let response: Response = response.dyn_into()?;
+        let text = JsFuture::from(response.text()?).await?;
+        let text = text.as_string().unwrap_or_default();
+        if !response.ok() {
+            return Err(text.into());
+        }
+        serde_json::from_str(&text).map_err(|e| JsValue::from(e.to_string()))
+    };
+    get.await.map_err(|e: JsValue| describe(&e))
+}
+
+pub async fn evidence() -> Result<Evidence, String> {
+    let get = async {
+        let response = JsFuture::from(window().fetch_with_str("api/evidence")).await?;
         let response: Response = response.dyn_into()?;
         let text = JsFuture::from(response.text()?).await?;
         let text = text.as_string().unwrap_or_default();

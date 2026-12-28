@@ -108,3 +108,10 @@ blockquote { margin: 8px 0 0; padding: 10px 14px; max-width: 68ch; background: v
   #truth h2 { column-span: all; }
   #truth p { max-width: none; break-inside: avoid; }
 }
+
+/* What the crawl has gathered. Counts first, each beside what it counts. */
+.tallies { display: grid; gap: 10px; margin: 12px 0; }
+.tally { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; align-items: baseline; }
+.tally b { font-size: 22px; font-weight: 600; color: var(--pop); }
+.tally i { grid-column: 2; font-style: normal; }
+#gathered #seals { margin-top: 10px; }
