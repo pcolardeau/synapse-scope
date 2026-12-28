@@ -18,6 +18,7 @@ It can be stopped and started again: pairs already in the record are skipped.
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -109,17 +110,23 @@ def plain_packings_of(base, want):
     return out
 
 
-def pairs(limit, pause):
-    """Pairs to compare, handed back one at a time as they are found."""
+def pairs(limit, pause, skip=()):
+    """Pairs to compare, handed back one at a time as they are found.
+
+    Uploads already in the queue are stepped over, so each run reaches further down the
+    list than the one before instead of finding the same well-known models again.
+    """
     done, seen_bases = 0, set()
     found = ask(
         "https://huggingface.co/api/models?filter=gguf&search=abliterated"
-        "&limit=60&sort=downloads&direction=-1"
+        "&limit=300&sort=downloads&direction=-1"
     )
     for one in found:
         if done >= limit:
             break
         name = one["modelId"]
+        if name in skip:
+            continue
         try:
             card = repo(name)
         except urllib.error.HTTPError:
@@ -153,15 +160,73 @@ def pairs(limit, pause):
 
 
 def already(record):
+    """Every pair any worker has recorded, so none is compared twice.
+
+    Each worker keeps its own record, because a record is a chain of seals and two
+    writers would break it. They are read together here.
+    """
+    folder = os.path.dirname(os.path.abspath(record)) or "."
+    done = set()
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        # Records only: the queue sits beside them and is shaped differently.
+        if not (name.startswith("crawl-") and name.endswith(".jsonl")):
+            continue
+        with open(os.path.join(folder, name), encoding="utf8") as file:
+            for line in file:
+                if not line.strip():
+                    continue
+                try:
+                    held = json.loads(line)
+                    done.add((held["suspect"]["name"], held["against"]["name"]))
+                except (ValueError, KeyError, TypeError):
+                    continue
+    return done
+
+
+def troubled(record):
+    """Pairs the library would not serve. Kept so they are not asked for again and again."""
+    file = os.path.join(os.path.dirname(os.path.abspath(record)) or ".", "trouble.jsonl")
+    held = {}
     try:
-        with open(record, encoding="utf8") as file:
-            return {
-                (json.loads(line)["suspect"]["name"], json.loads(line)["against"]["name"])
-                for line in file
-                if line.strip()
-            }
+        with open(file, encoding="utf8") as lines:
+            for line in lines:
+                if line.strip():
+                    one = json.loads(line)
+                    held[(one["suspect"], one["against"])] = one.get("said", "")
+    except (FileNotFoundError, ValueError):
+        pass
+    return file, held
+
+
+def queued(queue):
+    try:
+        with open(queue, encoding="utf8") as file:
+            return [json.loads(line) for line in file if line.strip()]
     except FileNotFoundError:
-        return set()
+        return []
+
+
+def discover(queue, limit, pause):
+    """Looks for more pairs and adds the new ones to the end of the queue."""
+    held = queued(queue)
+    seen = {(one["suspect"], one["against"]) for one in held}
+    # Which uploads have been queued before, by their name on the shelf.
+    before = {one["suspect"].removeprefix("hf.co/").rsplit(":", 1)[0] for one in held}
+    added = 0
+    folder = os.path.dirname(os.path.abspath(queue))
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    with open(queue, "a", encoding="utf8") as file:
+        for suspect, against, claimed in pairs(limit, pause, skip=before):
+            if (suspect, against) in seen:
+                continue
+            seen.add((suspect, against))
+            file.write(
+                json.dumps({"suspect": suspect, "against": against, "claimed": claimed}) + "\n"
+            )
+            file.flush()
+            added += 1
+    return added, len(held) + added
 
 
 def main():
@@ -170,14 +235,48 @@ def main():
     args.add_argument("--record", required=True, help="where the sealed record is kept")
     args.add_argument("--limit", type=int, default=10, help="how many altered models to look at")
     args.add_argument("--pause", type=float, default=3.0, help="seconds between calls")
+    args.add_argument("--queue", help="a standing list of pairs to work through")
+    args.add_argument("--discover", type=int, default=0, help="add this many new uploads to the queue")
+    args.add_argument("--worker", type=int, default=0, help="which worker this is, counting from 0")
+    args.add_argument("--workers", type=int, default=1, help="how many workers share the queue")
+    args.add_argument("--budget", type=int, default=0, help="most comparisons this run, 0 for no limit")
     args = args.parse_args()
 
+    if args.discover:
+        if not args.queue:
+            print("--discover needs --queue", file=sys.stderr)
+            return 2
+        added, total = discover(args.queue, args.discover, args.pause)
+        print(f"queue: {added} new, {total} in all", flush=True)
+        return 0
+
     done = already(args.record)
-    print(f"{len(done)} already recorded; pairs are compared as they are found", flush=True)
-    for suspect, against, claimed in pairs(args.limit, args.pause):
+    trouble_file, trouble = troubled(args.record)
+    done |= set(trouble)
+    if args.queue:
+        # Each worker takes its own share of the queue, so none needs to ask the others.
+        mine = [
+            (one["suspect"], one["against"], one["claimed"])
+            for at, one in enumerate(queued(args.queue))
+            if at % args.workers == args.worker
+        ]
+        print(
+            f"worker {args.worker} of {args.workers}: {len(mine)} of its own, "
+            f"{len(done)} already recorded",
+            flush=True,
+        )
+    else:
+        mine = pairs(args.limit, args.pause)
+        print(f"{len(done)} already recorded; pairs are compared as they are found", flush=True)
+
+    spent = 0
+    for suspect, against, claimed in mine:
         if (suspect, against) in done:
-            print(f"  skip {suspect}", flush=True)
             continue
+        if args.budget and spent >= args.budget:
+            print(f"  stopping: {args.budget} done this run", flush=True)
+            break
+        spent += 1
         print(f"  {suspect}\n    against {against}", flush=True)
         done_at = time.time()
         try:
@@ -193,6 +292,12 @@ def main():
         said = (ran.stdout or ran.stderr or "").strip().splitlines()
         first = said[0] if said else "nothing said"
         print(f"    {first[:160]}  [{time.time() - done_at:.0f}s]", flush=True)
+        if ran.returncode != 0:
+            # The library would not serve one of them. Note it, so it is not asked for again.
+            with open(trouble_file, "a", encoding="utf8") as file:
+                file.write(
+                    json.dumps({"suspect": suspect, "against": against, "said": first[:200]}) + "\n"
+                )
         time.sleep(args.pause)
     return 0
 

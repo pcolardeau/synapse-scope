@@ -7,3 +7,6 @@
 
 # Evidence records are data, not source.
 evidence/
+
+# A copy of the program for the standing crawl, so it never collides with the service.
+research/bin/
