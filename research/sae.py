@@ -31,6 +31,26 @@ def stream_of(folder):
     return rows, about
 
 
+def usual_size(rows, count, sample=60000):
+    """The middling length of a token, taken across the whole capture."""
+    at = np.linspace(0, count - 1, min(sample, count)).astype(np.int64)
+    return float(np.median(np.linalg.norm(np.asarray(rows[at], dtype=np.float32), axis=1)))
+
+
+def without_outliers(piece, ceiling):
+    """The batch with its enormous tokens left out, and how many those were.
+
+    The first token of a context window carries an activation hundreds of times the length of
+    an ordinary one. It is a known habit of these models and an artefact of where the capture
+    happened to cut the text, not anything about the text. Squared error weights such a token
+    by the square of that length, so a handful of them would otherwise decide the whole
+    dictionary. Measured on one capture: 74 tokens of 295,600, holding 99.5% of all the
+    squared size between them, 71 of them the very first token of a window.
+    """
+    keep = np.linalg.norm(piece, axis=1) <= ceiling
+    return piece[keep], int((~keep).sum())
+
+
 def topk(pre, k):
     """The k largest of each row, and where they were.
 
@@ -133,12 +153,17 @@ class Dictionary:
         self.decoder /= np.maximum(lengths, 1e-8)
 
 
-def measure(book, rows, at, count, batch):
+def measure(book, rows, at, count, batch, ceiling):
     """How much of the stream the dictionary rebuilds, on tokens it was not trained on."""
     kept, total, used = 0.0, 0.0, np.zeros(book.features, dtype=bool)
-    middle = np.asarray(rows[at : at + count], dtype=np.float32).mean(axis=0)
+    whole, _ = without_outliers(np.asarray(rows[at : at + count], dtype=np.float32), ceiling)
+    middle = whole.mean(axis=0)
     for start in range(at, at + count, batch):
         piece = np.asarray(rows[start : start + batch], dtype=np.float32)
+        # Left out here too, or the share rebuilt would be about them and not about the text.
+        piece, _ = without_outliers(piece, ceiling)
+        if piece.shape[0] == 0:
+            continue
         _, where, value = book.encode(piece)
         rebuilt = book.decode(where, value)
         kept += float(np.sum((piece - rebuilt) ** 2))
@@ -159,10 +184,19 @@ def main():
     args.add_argument("--steps", type=int, default=0, help="0 means one pass over the tokens")
     args.add_argument("--held-out", type=int, default=8192, help="tokens kept back to test on")
     args.add_argument("--seed", type=int, default=0)
+    args.add_argument(
+        "--outlier",
+        type=float,
+        default=20.0,
+        help="leave out tokens this many times longer than a middling one",
+    )
     args = args.parse_args()
 
     rows, about = stream_of(args.stream)
     tokens, width = rows.shape
+    middling = usual_size(rows, tokens)
+    ceiling = middling * args.outlier
+    print(f"a middling token is {middling:.1f} long; leaving out any over {ceiling:.0f}")
     features = args.features or width * 4
     held = min(args.held_out, tokens // 10)
     learn = tokens - held
@@ -175,13 +209,18 @@ def main():
     book = Dictionary(width, features, args.k, args.seed)
     # Starting the bias at the middle of the data means the dictionary begins by explaining
     # the differences between tokens rather than where they all are.
-    book.out_bias = np.asarray(rows[:8192], dtype=np.float32).mean(axis=0)
+    start, _ = without_outliers(np.asarray(rows[:8192], dtype=np.float32), ceiling)
+    book.out_bias = start.mean(axis=0)
 
     draw = np.random.default_rng(args.seed + 1)
-    began, seen = time.time(), 0.0
+    began, seen, left_out = time.time(), 0.0, 0
     for step in range(1, steps + 1):
         at = int(draw.integers(0, max(learn - args.batch, 1)))
         batch = np.asarray(rows[at : at + args.batch], dtype=np.float32)
+        batch, dropped = without_outliers(batch, ceiling)
+        left_out += dropped
+        if batch.shape[0] < 2:
+            continue
         loss, grads, _ = book.loss_and_grads(batch)
         book.step(grads, rate=args.rate)
         seen += loss
@@ -194,7 +233,8 @@ def main():
             )
             seen = 0.0
 
-    kept, used = measure(book, rows, learn, held, args.batch)
+    print(f"{left_out} tokens left out along the way for being enormous")
+    kept, used = measure(book, rows, learn, held, args.batch, ceiling)
     print(f"held-out: {kept * 100:.1f}% of the spread rebuilt, {used} of {features} used")
 
     os.makedirs(args.out, exist_ok=True)
@@ -216,6 +256,9 @@ def main():
                 "rate": args.rate,
                 "seed": args.seed,
                 "held_out": held,
+                "outlier": args.outlier,
+                "usual_size": middling,
+                "left_out": left_out,
                 "rebuilt": kept,
                 "features_used": used,
             },

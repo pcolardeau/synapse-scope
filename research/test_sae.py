@@ -13,7 +13,7 @@ import numpy as np
 # Isolated mode drops the script's own folder from the path, so it is put back by hand.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from sae import Dictionary, topk  # noqa: E402
+from sae import Dictionary, topk, usual_size, without_outliers  # noqa: E402
 
 
 def loss_of(book, batch):
@@ -60,6 +60,32 @@ def test_every_gradient_matches_the_measured_slope():
             assert abs(measured - got[at]) <= room, (
                 f"{name}[{at}]: said {got[at]:.6g}, measured {measured:.6g}"
             )
+
+
+def test_an_enormous_token_is_left_out_and_counted():
+    draw = np.random.default_rng(23)
+    ordinary = draw.normal(size=(200, 8)).astype(np.float32)
+    # One token hundreds of times longer than the rest, as the first of a window is.
+    piece = np.vstack([ordinary, ordinary[:1] * 900])
+    middling = float(np.median(np.linalg.norm(ordinary, axis=1)))
+    kept, dropped = without_outliers(piece, middling * 20)
+    assert dropped == 1, dropped
+    assert kept.shape[0] == 200
+
+    # Without leaving it out, that one token is almost the whole of the squared size, which
+    # is why it would otherwise decide the dictionary on its own.
+    whole = float(np.sum(np.linalg.norm(piece, axis=1) ** 2))
+    just_it = float(np.linalg.norm(piece[-1]) ** 2)
+    assert just_it / whole > 0.99, just_it / whole
+
+
+def test_the_middling_length_ignores_the_enormous_ones():
+    draw = np.random.default_rng(29)
+    rows = draw.normal(size=(5000, 8)).astype(np.float32)
+    rows[::500] *= 900
+    plain = float(np.median(np.linalg.norm(draw.normal(size=(5000, 8)), axis=1)))
+    # A median rather than a mean, so a few enormous tokens do not drag it up.
+    assert abs(usual_size(rows, rows.shape[0]) - plain) < plain * 0.2
 
 
 def test_only_k_features_fire():
