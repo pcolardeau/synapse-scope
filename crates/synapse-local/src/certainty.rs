@@ -59,54 +59,16 @@ fn sentences(reply: &str) -> Vec<(String, std::ops::Range<usize>)> {
     out
 }
 
-/// Writes one reply and gives back only its words.
-pub fn say_once(
-    ollama: &Ollama,
-    replay: &mut Replay,
-    lesson: &Lesson,
-    model: &str,
-    question: &str,
-    seed: usize,
-    most: usize,
-) -> Result<String> {
-    Ok(say(ollama, replay, lesson, model, question, seed, most)?.0)
-}
-
-/// How much two replies say the same thing, read both ways round so neither comes first.
-pub fn how_alike(
-    ollama: &Ollama,
-    replay: &mut Replay,
-    lesson: &Lesson,
-    model: &str,
-    one: &str,
-    other: &str,
-) -> Result<f32> {
-    let asked = |passage: &str, statement: &str| {
-        format!(
-            "Here are two answers to the same question.\n\nA: {passage}\n\nB: {statement}\n\nWould someone reading A and B get the same information? Answer with one word, Yes or No."
-        )
-    };
-    let forwards = how_sure(ollama, replay, lesson, model, &asked(one, other))?;
-    let backwards = how_sure(ollama, replay, lesson, model, &asked(other, one))?;
-    Ok((forwards + backwards) / 2.0)
-}
-
-/// Writes one reply, and the chance the model gave each token of it.
-fn say(
-    ollama: &Ollama,
-    replay: &mut Replay,
-    lesson: &Lesson,
-    model: &str,
-    question: &str,
-    seed: usize,
-    most: usize,
-) -> Result<(String, Vec<(String, f32)>)> {
-    let wish = asking(replay, lesson, model, question, seed, most)?;
-    written(ollama, &wish)
+/// The wording that asks whether two replies say the same thing. Kept in one place so that
+/// asking many at a time puts exactly the same question as asking them one by one.
+pub(crate) fn alike_question(passage: &str, statement: &str) -> String {
+    format!(
+        "Here are two answers to the same question.\n\nA: {passage}\n\nB: {statement}\n\nWould someone reading A and B get the same information? Answer with one word, Yes or No."
+    )
 }
 
 /// Lays out one question. Needs the replay, so it is kept apart from the asking.
-fn asking(
+pub(crate) fn asking(
     replay: &mut Replay,
     lesson: &Lesson,
     model: &str,
@@ -124,7 +86,7 @@ fn asking(
 }
 
 /// Has the model write one reply, keeping how likely each word was.
-fn written(ollama: &Ollama, wish: &Wish) -> Result<(String, Vec<(String, f32)>)> {
+pub(crate) fn written(ollama: &Ollama, wish: &Wish) -> Result<(String, Vec<(String, f32)>)> {
     let mut text = String::new();
     let mut tokens = Vec::new();
     ollama.write(wish, |said| {
@@ -138,11 +100,15 @@ fn written(ollama: &Ollama, wish: &Wish) -> Result<(String, Vec<(String, f32)>)>
     Ok((text, tokens))
 }
 
-/// Asks the model a yes-or-no question and reads how sure it was, from the tokens it weighed in
-/// first place rather than from the word it happened to pick.
 /// Lays out one Yes-or-No question. This is the part that needs the replay, so it is kept apart
-/// from the asking, which does not and can therefore be done many at a time.
-fn judging(replay: &mut Replay, lesson: &Lesson, model: &str, question: &str) -> Result<Wish> {
+/// from the asking, which does not and can therefore be done many at a time. How sure the model
+/// was is read from the tokens it weighed in first place, not from the word it happened to pick.
+pub(crate) fn judging(
+    replay: &mut Replay,
+    lesson: &Lesson,
+    model: &str,
+    question: &str,
+) -> Result<Wish> {
     let prompt = Prompt::new(replay, lesson.about.style, question, false)?;
     Ok(Wish {
         model: model.into(),
@@ -153,7 +119,7 @@ fn judging(replay: &mut Replay, lesson: &Lesson, model: &str, question: &str) ->
 }
 
 /// Asks one laid-out question and reads how far it leans to Yes.
-fn leaning(ollama: &Ollama, wish: &Wish) -> Result<f32> {
+pub(crate) fn leaning(ollama: &Ollama, wish: &Wish) -> Result<f32> {
     let mut weighed: Vec<(String, f32)> = Vec::new();
     let mut picked = (String::new(), 0.0);
     ollama.write(wish, |said| {
@@ -187,20 +153,9 @@ fn leaning(ollama: &Ollama, wish: &Wish) -> Result<f32> {
     })
 }
 
-fn how_sure(
-    ollama: &Ollama,
-    replay: &mut Replay,
-    lesson: &Lesson,
-    model: &str,
-    question: &str,
-) -> Result<f32> {
-    let wish = judging(replay, lesson, model, question)?;
-    leaning(ollama, &wish)
-}
-
 /// Asks many laid-out questions at once. Ollama keeps several slots, so these go together rather
 /// than one after another; where it keeps only one, this behaves as asking them in turn did.
-fn all_at_once<T: Send>(
+pub(crate) fn all_at_once<T: Send>(
     wishes: &[Wish],
     each: impl Fn(&Wish) -> Result<T> + Sync,
 ) -> Result<Vec<T>> {
