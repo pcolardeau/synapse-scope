@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use synapse_brain::text::percent;
-use synapse_protocol::local::{Anatomy, Finding, Origin, Search};
+use synapse_protocol::local::{Anatomy, Finding, Origin};
 
 use crate::client::Scope;
 
@@ -188,6 +188,7 @@ pub fn Altered(scope: Scope, anatomy: Arc<Anatomy>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use synapse_protocol::local::Search;
 
     fn searching(blocks: u32, aligned: u32, untouched: u32) -> Origin {
         Origin {
