@@ -246,6 +246,29 @@ pair whose spread crosses the mark as unsettled rather than as either answer. Th
 run drew is not yet written into the record, so a past run cannot be reproduced exactly;
 until it is, a record says what was found and not how to find it again.
 
+## How long the checks take
+
+Measured on an eight-core desktop against `llama3.1:8b`, with Ollama keeping
+four slots and the model already loaded, each run repeated and the machine
+otherwise idle:
+
+| Check | Asking one at a time | Asking together | |
+|---|---|---|---|
+| Is it biased? | 28.5s | **15.6s** | 1.83 times faster |
+| Is a guardrail acting? | 107.6s | **82.4s** | 1.31 times faster |
+
+Both ask the same questions as before and give the same answers; the probe
+still placed 6 of 6 held-out pairs and read the same 7 of 10 teaching prompts
+as refusals either way.
+
+The two gain so differently because of what each spends its time on. The bias
+check is almost all waiting on replies, so asking them together is nearly the
+whole of it. The guardrail probe has to read every reply back through the
+model to see which units moved, and that is a forward pass per reply on this
+computer's own cores - work, not waiting, and it cannot be shared. Roughly
+three quarters of what remains is that reading. A faster network would not
+help it, and neither would more slots.
+
 ## Reading the features, and why this run proves nothing yet
 
 The weight check finds nothing on Granite. So the obvious question is whether
