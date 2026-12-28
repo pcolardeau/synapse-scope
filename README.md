@@ -269,58 +269,68 @@ computer's own cores - work, not waiting, and it cannot be shared. Roughly
 three quarters of what remains is that reading. A faster network would not
 help it, and neither would more slots.
 
-## Reading the features, and why this run proves nothing yet
+## Reading the features, against a control
 
 The weight check finds nothing on Granite. So the obvious question is whether
-reading the model's own features finds anything the weights do not. A first
-attempt is in `research/`, and the answer so far is that **this comparison
-cannot tell you, for a reason that has nothing to do with the result.**
+reading the model's own features finds anything the weights do not. The answer,
+measured against a control: **no, and the control is what makes that sayable.**
 
-The two packings compared were built by different people from different
-recipes: IBM's own `granite-4.2-3b-GGUF:Q4_K_M` against
-`granite-4.2-3b-abliterated-i1-GGUF:Q4_K_M`, where `i1` is a different
-quantizing method altogether. Every number below therefore mixes two changes,
-the claimed alteration and a requantization, and nothing here can say which
-did what. The run needs doing again with the same quantizer both sides.
+A first attempt compared IBM's own `granite-4.2-3b-GGUF:Q4_K_M` against
+`granite-4.2-3b-abliterated-i1-GGUF:Q4_K_M`. Those were packed by different
+people from different recipes, `i1` being a different quantizing method, so
+every number mixed the claimed alteration with a requantization and could not
+say which did what. A number with nothing to compare it against says very
+little in any case.
 
-Recorded anyway, because the shape of the answer is worth knowing:
+So the matching base was fetched - `granite-4.2-3b-i1-GGUF:Q4_K_M`, the same
+packager and the same recipe as the abliterated one - and captured at the same
+layer over the same text. That one capture gives both halves of an experiment:
 
-| | |
-|---|---|
-| Features that stopped firing entirely | **0** of 10,240 |
-| Features that started firing entirely | 3 |
-| The middling feature, second model against first | **1.023 times as often** |
-| A hundredth fire less than | 0.658 times as often |
-| A hundredth fire more than | 1.867 times as often |
-| Share of all firing that moved between features | 6.83% |
+| Compared | What it isolates | Firing that moved | Middling feature | A hundredth under | A hundredth over | Stopped | Started |
+|---|---|---|---|---|---|---|---|
+| IBM base against abliterated | both at once | 6.83% | 1.023 | 0.658 | 1.867 | 0 | 3 |
+| **IBM base against matched base** | **repacking alone** | **5.84%** | 1.000 | 0.680 | 1.510 | 0 | 0 |
+| **Matched base against abliterated** | **alteration alone** | **4.42%** | 1.020 | 0.750 | 1.561 | 0 | 0 |
 
-Nothing was switched off. The bulk of the dictionary barely moved, and what
-did move, moved both ways.
+**Removing a model's refusals moved less of its firing than repacking the very
+same weights did** - 4.42% against 5.84%, so 0.76 times as much. Both tails are
+tamer too: the alteration's steepest fall reaches 0.750 where repacking's
+reaches 0.680. Nothing stopped firing in either. And most of what the first,
+confounded run appeared to show was the repacking.
 
-Two cautions matter more than the figures.
+What that does and does not establish. It does not say an abliterated Granite
+is identical to its parent; the weights plainly differ. It says that **at this
+layer, through this dictionary, the alteration leaves no footprint that stands
+out above simply repacking the model** - and that anyone reporting a feature
+difference as evidence of tampering needs a repacking control beside it, or
+they are likely measuring the quantizer.
+
+It is worth setting beside the weight check, which also finds nothing on
+Granite. Two unrelated methods coming up empty on the same uploads is a
+stronger hint than either alone, and it leaves the same two readings open:
+Granite's refusals may be removed in some way neither method is built to see,
+or those uploads may not be altered as their cards claim.
+
+The limits, plainly. One pair of models. One layer, 20 of 40. One dictionary,
+and that dictionary rebuilds 67.6%, 66.2% and 64.6% of the spread on the three
+streams - within 3 points of each other, so its own misfit is not what the
+comparison is seeing, but a third of the signal is outside it regardless. The
+dictionary was trained on IBM's packing; that is sound for both comparisons,
+since each puts both of its own sides through the same dictionary, but it is
+worth knowing.
 
 **The measure is conserved, so "it stopped firing" is half a sentence.** The
 dictionary keeps the k largest of its features for every token, k being 32
-here, so every token fires exactly 32 of them whatever the model does. Both
-sets of rates sum to 32.000. A feature that fires less has not gone quiet; its
-firing has moved to another feature. Measured here: 6.83% of all firing moved
-off some features and exactly 6.83% moved onto others, which is one fact and
-not two. Reporting only what fell would be reporting one side of a ledger that
-has to balance, and in this run the larger movements were upward - the
-steepest fall was to 0.32 times, the steepest rise to 4.40. The tool prints
-both ends for that reason.
+here, so every token fires exactly 32 of them whatever the model does. Every
+run above has both sets of rates summing to 32.000. A feature that fires less
+has not gone quiet; its firing has moved to another feature, which is why the
+figure reported is the share that moved and why both ends are printed. On the
+first run 6.83% moved off some features and exactly 6.83% moved onto others -
+one fact, not two - and the larger movements were upward.
 
-**The dictionary itself accounts for only two thirds of the signal.** On
-held-out tokens it rebuilds 67.6% of the spread, using 8,069 of its 10,240
-features. A third of what the model is doing at that layer is simply not in
-this dictionary, so a feature here is at best a partial account of anything.
-Training it two and a half times as long - 3,000 steps against 1,200 - moved
-that from 63.0% to 67.6% and from 7,499 features to 8,069, so the remaining
-gap will not close by waiting; it needs a better method, not a longer run.
-
-None of this is evidence that an abliterated Granite is indistinguishable from
-its parent. It is evidence that **this** comparison, with a confounded pair and
-a two-thirds dictionary, is not yet able to answer the question.
+Training the dictionary longer will not close the gap: two and a half times
+the steps, 3,000 against 1,200, moved it from 63.0% to 67.6% and from 7,499
+features in use to 8,069. That needs a better method, not a longer run.
 
 ## Build it
 
