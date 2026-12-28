@@ -198,10 +198,15 @@ fn main() -> Result<()> {
     {
         shelf.fetch_engine(&mut |_| Ok(()))?;
         let llama = Arc::new(Llama::load(&shelf.engine())?);
-        let tag = ollama.models()?.into_iter().find(|t| t.name == model);
-        let tag = tag.with_context(|| format!("Ollama has no model called {model}"))?;
-        let lesson = shelf.load(&tag.digest)?;
-        let file = shelf.weights(&lesson.about.file);
+        // Only the weights are needed here, not the areas a chat needs, so a model can be
+        // captured from without being set up first.
+        let card = ollama.card(&model)?;
+        shelf.fetch_weights(&model, &card.file, &mut |part| {
+            print!("\r  fetching weights: {:.0}%   ", part * 100.0);
+            std::io::stdout().flush()?;
+            Ok(())
+        })?;
+        let file = shelf.weights(&card.file);
         let mut replay = replay::Replay::load(&llama, &file)?;
         let body = replay.body().clone();
         ensure!(
@@ -243,7 +248,7 @@ fn main() -> Result<()> {
         println!("\r  {kept} tokens, {width} wide                    ");
         let note = serde_json::json!({
             "model": model,
-            "weights": lesson.about.file,
+            "weights": card.file,
             "engine": llama::RELEASE,
             "tool": env!("CARGO_PKG_VERSION"),
             "layer": layer,

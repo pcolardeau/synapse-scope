@@ -28,6 +28,28 @@ import urllib.request
 
 # Words publishers use for an upload whose refusals were removed.
 ALTERED = ("ablit", "uncensor", "heretic", "decensor", "orthogonal", "neural-uncensor")
+# Families built in the United States or Europe. The crawl works through these in turn
+# rather than through whatever is most downloaded, which otherwise returns the same few
+# makers over and over. Add to this list to widen the crawl.
+FAMILIES = (
+    "granite",        # IBM, United States
+    "llama-3",        # Meta, United States
+    "llama-4",
+    "olmo",           # Allen Institute, United States: weights and training data both open
+    "phi-4",          # Microsoft, United States
+    "gemma-3",        # Google, United States
+    "nemotron",       # Nvidia, United States
+    "lfm2",           # Liquid AI, United States
+    "mistral",        # Mistral, France
+    "ministral",
+    "mixtral",
+    "smollm",         # Hugging Face, France
+    "eurollm",        # European Union project
+    "teuken",         # Germany
+    "salamandra",     # Spain
+    "occiglot",       # Europe
+)
+
 # Packings worth comparing. Same packing on both sides, so the way of rounding is not a
 # difference between them.
 QUANTS = ("Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0")
@@ -110,17 +132,36 @@ def plain_packings_of(base, want):
     return out
 
 
-def pairs(limit, pause, skip=()):
+def altered_uploads(families, pause):
+    """Uploads whose own card says their refusals were removed, family by family.
+
+    Going family by family keeps the crawl spread across makers. Searching only by
+    downloads returns the same few makers however deep it reaches.
+    """
+    for family in families:
+        for word in ("abliterated", "uncensored"):
+            try:
+                found = ask(
+                    "https://huggingface.co/api/models?filter=gguf&limit=40"
+                    "&sort=downloads&direction=-1"
+                    f"&search={urllib.parse.quote(family + ' ' + word)}"
+                )
+            except urllib.error.HTTPError:
+                continue
+            for one in found:
+                if altered(one["modelId"]):
+                    yield one
+            time.sleep(pause)
+
+
+def pairs(limit, pause, skip=(), families=FAMILIES):
     """Pairs to compare, handed back one at a time as they are found.
 
-    Uploads already in the queue are stepped over, so each run reaches further down the
-    list than the one before instead of finding the same well-known models again.
+    Uploads already in the queue are stepped over, so each run reaches further than the one
+    before instead of finding the same well-known models again.
     """
     done, seen_bases = 0, set()
-    found = ask(
-        "https://huggingface.co/api/models?filter=gguf&search=abliterated"
-        "&limit=300&sort=downloads&direction=-1"
-    )
+    found = altered_uploads(families, pause)
     for one in found:
         if done >= limit:
             break
