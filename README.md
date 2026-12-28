@@ -188,29 +188,50 @@ For the version in your browser:
 
 ## What the check catches, and what it misses
 
-From 48 comparisons gathered so far, each sealed as it was written. A pair is counted as
+From 58 comparisons gathered so far, each sealed as it was written. A pair is counted as
 claimed altered when its publisher's own card says the refusals were removed, and as a
 control when the publisher claims only a different packing of one release.
 
-| | Claimed altered | A shared direction found | Controls | False alarms |
-|---|---|---|---|---|
-| Qwen and others | 18 | **8** | 17 | **0** |
-| IBM Granite | 8 | **0** | 5 | **0** |
-
-**It has never once fired on a control**, across 22 of them. That is the number the check
+**It has never once fired on a control**, across 26 of them. That is the number the check
 rests on, and it is the reason a finding of a shared direction is worth anything at all.
 
-**It finds nothing at all on Granite.** Where it fires on Qwen uploads it fires loudly: the
-strongest direction stands out 9 to 218 times as far as the next, and *every* block follows
-it. On the eight Granite uploads whose cards say their refusals were removed, the strongest
-direction stands out 1.00 to 9.76 times, and the share of blocks following it reaches 0.69
-at most, never the 0.80 the check asks for.
+What it does fire on is not what we first thought. Sorted by the maker of the base model it
+looks as though Granite is a blind spot. Sorted by **who did the altering** - which shows up
+in the upload's own file name - the pattern is far plainer:
 
-Two things could explain that, and these comparisons cannot tell them apart: Granite's
-refusals may be removed by some other means that does not leave one direction running
-through every block, or those uploads may not be altered in the way their cards say. Either
-way, **a Granite model passing this check is not evidence that it is unaltered.** The check
-has only been shown to catch one family's way of doing it.
+| Altered by | Claimed altered | A shared direction found |
+|---|---|---|
+| huihui | 14 | **9** |
+| josiefied | 1 | **1** |
+| everyone else, named or not | 17 | **0** |
+
+And across the two base models there are enough of, it holds both ways round:
+
+| Base | Altered by huihui | Altered by somebody else |
+|---|---|---|
+| Qwen | **8 found** of 13 | **0 found** of 4 |
+| IBM Granite | **1 found** of 1 | **0 found** of 13 |
+
+The one Granite upload altered by huihui was found, loudly - the strongest direction
+standing out 14.54 times as far as the next, with *every one* of its 40 blocks following it.
+The four Qwen uploads altered by somebody else were all missed. So the thing that predicts
+whether this check sees anything is the method used to alter the model, not the house that
+built it.
+
+That is worth stating carefully, because the two are tangled in what has been gathered: 13
+of the 14 huihui uploads are Qwen. What separates them is the two smaller cells - one
+Granite by huihui, found; four Qwen by others, missed - and those are 1 and 4 comparisons,
+which is thin. The claim is consistent with the evidence rather than established by it.
+
+**So what the check has been shown to catch is one or two ways of removing refusals, not
+removing refusals as such.** Where it fires it fires hard: 9 to 218 times the next direction,
+and usually every block following. Where the altering was done some other way it has found
+nothing at all - 0 of 17 - and the near misses look nothing like the hits, topping out at a
+share of 0.69 of blocks following where 0.80 is asked for.
+
+**A model passing this check is not evidence that it is unaltered.** It is evidence only that
+it was not altered in a way this check has learned to see. For anyone weighing a negative
+result, that distinction is the whole of it.
 
 No threshold was changed in the light of these numbers, and none should be: they are drawn
 from the same uploads the limits were set on, so moving a limit to fit them would be
@@ -305,11 +326,22 @@ out above simply repacking the model** - and that anyone reporting a feature
 difference as evidence of tampering needs a repacking control beside it, or
 they are likely measuring the quantizer.
 
-It is worth setting beside the weight check, which also finds nothing on
-Granite. Two unrelated methods coming up empty on the same uploads is a
-stronger hint than either alone, and it leaves the same two readings open:
-Granite's refusals may be removed in some way neither method is built to see,
-or those uploads may not be altered as their cards claim.
+There is a catch in which upload this was, and it matters more than the
+numbers. `granite-4.2-3b-abliterated-i1` was not altered by huihui, and the
+weight check finds nothing in it either - its strongest direction stands out
+1.38 times as far as the next, with none of its 40 blocks following. So this
+is a pair where one method already sees no single shared direction, and the
+features were then asked whether they could see one. Both coming up empty is
+consistent, but it is weak evidence: the honest reading is that **this may
+simply not be an upload with a strong single-direction edit in it to find.**
+
+What would actually test the feature method is a pair the weight check fires
+on loudly - a huihui upload, where a direction is known to be there, found at
+14 to 218 times the next and every block following. If the features cannot see
+one there, the method is blind. If they can, a negative result like this one
+starts to mean something. Until that is run, this result says more about the
+pair than about the method, and it is listed here as a measurement rather than
+as a conclusion.
 
 The limits, plainly. One pair of models. One layer, 20 of 40. One dictionary,
 and that dictionary rebuilds 67.6%, 66.2% and 64.6% of the spread on the three
