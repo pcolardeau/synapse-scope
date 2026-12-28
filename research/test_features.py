@@ -131,7 +131,7 @@ def test_an_enormous_token_is_counted_in_neither_model():
 
 
 def test_a_capture_survives_being_written_and_read():
-    folder = tempfile.mkdtemp(prefix="synapse-test-", dir="D:/dev/.toolchain/tmp")
+    folder = tempfile.mkdtemp(prefix="synapse-test-")
     try:
         rows = np.random.default_rng(1).normal(size=(64, WIDTH)).astype(np.float32)
         write_capture(os.path.join(folder, "one"), rows)
@@ -144,7 +144,7 @@ def test_a_capture_survives_being_written_and_read():
 
 
 def test_a_dictionary_survives_being_saved_and_loaded():
-    folder = tempfile.mkdtemp(prefix="synapse-test-", dir="D:/dev/.toolchain/tmp")
+    folder = tempfile.mkdtemp(prefix="synapse-test-")
     try:
         base, _, _, _ = streams()
         book = train(base, steps=20)
