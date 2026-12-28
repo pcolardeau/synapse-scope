@@ -8,8 +8,8 @@ use anyhow::{Result, ensure};
 use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
 use synapse_protocol::local::{
-    Anatomy, Certainty, Claim, Evidence, Finding, GuardInfo, LOOKS, Lens, Maker, ModelInfo, Moment,
-    Origin, Readiness, Search, Step, Swap, Unit, Update, write,
+    Anatomy, Certainty, Claim, Evidence, Finding, GuardInfo, LOOKS, Lens, Method, ModelInfo,
+    Moment, Origin, Readiness, Search, Step, Swap, Unit, Update, write,
 };
 
 const SOON: Duration = Duration::from_secs(60);
@@ -104,15 +104,15 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                 sealed: 9,
                 broken: None,
                 newest: Some("2026-12-28T00:00:00Z".into()),
-                by_maker: vec![
-                    Maker {
+                by_method: vec![
+                    Method {
                         name: "Someone".into(),
                         claimed_altered: 3,
                         found: 3,
                         controls: 2,
                         false_alarms: 0,
                     },
-                    Maker {
+                    Method {
                         name: "Another".into(),
                         claimed_altered: 2,
                         found: 0,
@@ -120,7 +120,7 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                         false_alarms: 0,
                     },
                     // Too few to say anything either way, so it should not be shown.
-                    Maker {
+                    Method {
                         name: "Scarce".into(),
                         claimed_altered: 1,
                         found: 0,

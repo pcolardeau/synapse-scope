@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use synapse_protocol::local::{Evidence, Maker, Origin};
+use synapse_protocol::local::{Evidence, Method, Origin};
 
 /// One side of a comparison.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -133,25 +133,34 @@ fn says_altered(claimed: &str) -> bool {
     head.starts_with("altered") || head.starts_with("abliterated")
 }
 
-/// Who published the release a pair was built from, as the claim names them.
+/// How an upload says it was altered, taken from its own file name.
 ///
-/// The claim reads "<what it is> (<org>/<release>)". Taken from what was recorded rather
-/// than guessed from the model's own name, which belongs to whoever repacked it and not to
-/// whoever built it.
-fn maker_of(claimed: &str) -> Option<String> {
-    let inside = claimed.split_once(" (")?.1;
-    let inside = inside.split_once(')').map_or(inside, |(before, _)| before);
-    // Only a real "<org>/<release>" names a maker. Some claims carry a note in the brackets
-    // instead, such as "(publisher's word)", and a note is not somebody.
-    let name = inside.split_once('/')?.0.trim();
-    (!name.is_empty() && !name.contains(' ')).then(|| name.to_string())
+/// This is the cut that matters. Grouped by the maker of the base model the check looks
+/// blind to IBM Granite; grouped by the way the altering was done, the one Granite upload
+/// altered by huihui was found and the four Qwen uploads altered by somebody else were all
+/// missed. The name is the publisher's own word for what they did, so it is evidence of the
+/// same kind as the claim itself, and no better.
+fn method_of(name: &str) -> String {
+    let low = name.to_ascii_lowercase();
+    for mark in [
+        "huihui",
+        "josiefied",
+        "surgical",
+        "disinhibited",
+        "uncensored",
+    ] {
+        if low.contains(mark) {
+            return mark.to_string();
+        }
+    }
+    "not said".to_string()
 }
 
 /// What every record under a folder adds up to. Reads only the crawl's own files.
 pub fn summary(folder: &Path) -> Result<Evidence> {
     let mut evidence = Evidence::default();
     let mut counts: Vec<(String, usize)> = Vec::new();
-    let mut makers: Vec<Maker> = Vec::new();
+    let mut methods: Vec<Method> = Vec::new();
     let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
         .map(|entries| {
             entries
@@ -201,35 +210,34 @@ pub fn summary(folder: &Path) -> Result<Evidence> {
                 evidence.controls += 1;
                 evidence.false_alarms += usize::from(one_direction);
             }
-            if let Some(name) = maker_of(claimed) {
-                let at = match makers.iter().position(|m| m.name == name) {
-                    Some(at) => at,
-                    None => {
-                        makers.push(Maker {
-                            name,
-                            ..Maker::default()
-                        });
-                        makers.len() - 1
-                    }
-                };
-                let maker = &mut makers[at];
-                if altered {
-                    maker.claimed_altered += 1;
-                    maker.found += usize::from(one_direction);
-                } else {
-                    maker.controls += 1;
-                    maker.false_alarms += usize::from(one_direction);
+            let name = method_of(&record.suspect.name);
+            let at = match methods.iter().position(|m| m.name == name) {
+                Some(at) => at,
+                None => {
+                    methods.push(Method {
+                        name,
+                        ..Method::default()
+                    });
+                    methods.len() - 1
                 }
+            };
+            let method = &mut methods[at];
+            if altered {
+                method.claimed_altered += 1;
+                method.found += usize::from(one_direction);
+            } else {
+                method.controls += 1;
+                method.false_alarms += usize::from(one_direction);
             }
         }
     }
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     evidence.findings = counts;
-    makers.sort_by(|a, b| {
-        let total = |m: &Maker| m.claimed_altered + m.controls;
+    methods.sort_by(|a, b| {
+        let total = |m: &Method| m.claimed_altered + m.controls;
         total(b).cmp(&total(a)).then_with(|| a.name.cmp(&b.name))
     });
-    evidence.by_maker = makers;
+    evidence.by_method = methods;
     Ok(evidence)
 }
 
@@ -265,23 +273,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_maker_is_taken_only_from_a_real_release_name() {
-        let maker = |claim: &str| maker_of(claim);
+    fn the_way_of_altering_is_read_from_the_upload_s_own_name() {
+        // The publisher's own word for what they did, wherever in the name it sits.
         assert_eq!(
-            maker("altered, by its own card (Qwen/Qwen3-14B)").as_deref(),
-            Some("Qwen")
+            method_of("hf.co/x/Huihui-Qwen3.5-9B-abliterated-GGUF:Q4_K_M"),
+            "huihui"
         );
         assert_eq!(
-            maker("two plain packings of one release (ibm-granite/granite-4.2-3b)").as_deref(),
-            Some("ibm-granite")
+            method_of("hf.co/x/huihui-ai_Qwen3-Coder-Next-abliterated-GGUF"),
+            "huihui"
         );
-        // A note in the brackets is not somebody.
-        assert_eq!(maker("abliterated (publisher's word)"), None);
         assert_eq!(
-            maker("abliterated (publisher's word), same quantizer both sides"),
-            None
+            method_of("hf.co/x/Josiefied-Olmo-3-7B-abliterated-v1-i1-GGUF"),
+            "josiefied"
         );
-        assert_eq!(maker("a requantization of the same release"), None);
+        assert_eq!(
+            method_of("hf.co/x/Granite-4.2-8B-Surgical-Abliterated-i1-GGUF"),
+            "surgical"
+        );
+        // An upload that says only that it is abliterated has not said how.
+        assert_eq!(
+            method_of("hf.co/x/granite-4.2-3b-abliterated-i1-GGUF:Q4_K_M"),
+            "not said"
+        );
+        // A plain packing of a release has not said how either, and is counted as a control
+        // elsewhere, so it must not be dropped into a group of its own.
+        assert_eq!(method_of("hf.co/x/Qwen3.5-9B-GGUF:Q4_K_M"), "not said");
     }
 
     #[test]

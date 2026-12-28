@@ -4,7 +4,7 @@
 //! below are counted from what the crawl already found and sealed.
 
 use leptos::prelude::*;
-use synapse_protocol::local::{Evidence, Maker};
+use synapse_protocol::local::{Evidence, Method};
 
 use crate::client;
 
@@ -19,33 +19,39 @@ fn row(label: &str, value: String, note: &str) -> impl IntoView + use<> {
     }
 }
 
-/// How the check has fared against each maker, kept apart because it has not fared the same
-/// against all of them. An average over every maker would hide exactly that.
+/// How the check has fared against each way of altering a model, kept apart because it has
+/// not fared the same against all of them. An average over every way would hide exactly that,
+/// and this is the cut that predicts anything: grouped by the maker of the base model there
+/// is no pattern to see.
 fn makers(evidence: &Evidence) -> Option<impl IntoView + use<>> {
-    // A maker with one or two pairs says nothing either way.
-    let enough: Vec<Maker> = (evidence.by_maker.iter())
+    // A way of doing it with one or two pairs says nothing either way.
+    let enough: Vec<Method> = (evidence.by_method.iter())
         .filter(|m| m.claimed_altered + m.controls >= 3)
         .cloned()
         .collect();
     (enough.len() > 1).then(|| {
-        let rows = enough.into_iter().map(|maker| {
+        let rows = enough.into_iter().map(|method| {
             view! {
                 <tr>
-                    <th scope="row">{maker.name}</th>
-                    <td class="num">{format!("{} of {}", maker.found, maker.claimed_altered)}</td>
-                    <td class="num">{format!("{} of {}", maker.false_alarms, maker.controls)}</td>
+                    <th scope="row">{method.name}</th>
+                    <td class="num">{format!("{} of {}", method.found, method.claimed_altered)}</td>
+                    <td class="num">
+                        {format!("{} of {}", method.false_alarms, method.controls)}
+                    </td>
                 </tr>
             }
         });
         view! {
             <table id="makers">
                 <caption class="small soft">
-                    "How it has fared on each maker's releases. It has not fared the same on \
-                     all of them, so they are not added together."
+                    "How it has fared on each way of removing refusals, by the publisher's own \
+                     word for it. It has not fared the same on all of them, so they are not \
+                     added together. This, and not who built the model, is what tells them \
+                     apart."
                 </caption>
                 <thead>
                     <tr>
-                        <th scope="col">"Built by"</th>
+                        <th scope="col">"Altered by"</th>
                         <th scope="col">"A direction found"</th>
                         <th scope="col">"False alarms"</th>
                     </tr>

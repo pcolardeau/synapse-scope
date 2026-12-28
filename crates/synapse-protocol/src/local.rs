@@ -178,13 +178,14 @@ pub enum Finding {
     Unrelated,
 }
 
-/// How the check has fared against one maker's releases.
+/// How the check has fared against one way of altering a model.
 ///
 /// Kept apart because it has not fared the same against all of them, and an average over
-/// every maker would hide that.
+/// every way of doing it would hide that. Sorted by the maker of the base model instead, the
+/// pattern is not there: what predicts whether the check sees anything is the method.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Maker {
-    /// Who published the release the pair was built from, as the claim names them.
+pub struct Method {
+    /// How the upload says it was altered, taken from its own file name.
     pub name: String,
     pub claimed_altered: usize,
     pub found: usize,
@@ -214,8 +215,8 @@ pub struct Evidence {
     pub broken: Option<usize>,
     /// The newest record's time, as it was written.
     pub newest: Option<String>,
-    /// The same counts for each maker on their own, commonest first.
-    pub by_maker: Vec<Maker>,
+    /// The same counts for each way of altering, on its own, commonest first.
+    pub by_method: Vec<Method>,
 }
 
 /// How the search for a shared direction went, whether or not one was found. Kept so that a
