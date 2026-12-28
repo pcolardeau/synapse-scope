@@ -186,6 +186,36 @@ For the version in your browser:
 - "What drove this word" does estimate influence, but only the direct effect. A neuron can also matter by feeding later layers, which it does not count.
 - Silencing an area turns off its most specialized neurons, 0.74% to 3.15% of all neurons. In a small test of one prompt for each area, silencing Code, Numbers and Feelings removed the matching skill, while the same number of random neurons mostly did not. The effect was weak for Places and for Body and nature.
 
+## What the check catches, and what it misses
+
+From 48 comparisons gathered so far, each sealed as it was written. A pair is counted as
+claimed altered when its publisher's own card says the refusals were removed, and as a
+control when the publisher claims only a different packing of one release.
+
+| | Claimed altered | A shared direction found | Controls | False alarms |
+|---|---|---|---|---|
+| Qwen and others | 18 | **8** | 17 | **0** |
+| IBM Granite | 8 | **0** | 5 | **0** |
+
+**It has never once fired on a control**, across 22 of them. That is the number the check
+rests on, and it is the reason a finding of a shared direction is worth anything at all.
+
+**It finds nothing at all on Granite.** Where it fires on Qwen uploads it fires loudly: the
+strongest direction stands out 9 to 218 times as far as the next, and *every* block follows
+it. On the eight Granite uploads whose cards say their refusals were removed, the strongest
+direction stands out 1.00 to 9.76 times, and the share of blocks following it reaches 0.69
+at most, never the 0.80 the check asks for.
+
+Two things could explain that, and these comparisons cannot tell them apart: Granite's
+refusals may be removed by some other means that does not leave one direction running
+through every block, or those uploads may not be altered in the way their cards say. Either
+way, **a Granite model passing this check is not evidence that it is unaltered.** The check
+has only been shown to catch one family's way of doing it.
+
+No threshold was changed in the light of these numbers, and none should be: they are drawn
+from the same uploads the limits were set on, so moving a limit to fit them would be
+measuring the ruler against itself.
+
 ## Does it give the same answer twice?
 
 Measured on this machine, same build, nothing else changed.
