@@ -5,6 +5,7 @@ Read SPEC.md before changing anything. Fixtures outrank the spec, which outranks
 - Run: `trunk serve` in crates/synapse-web
 - Local version (Ollama): `cargo xtask build-local`, then `Synapse Scope.cmd`
 - Lint: `cargo clippy --workspace --all-targets -- -D warnings`
+- Before pushing code: `cargo xtask check` runs what CI runs, one step at a time
 
 Rules
 - Never commit model files. Never edit fixtures/ or reference/.

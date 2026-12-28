@@ -374,6 +374,7 @@ cargo xtask build-local               # build the version for your own models in
 cargo xtask fetch-model               # only download the model, for the tests
 cargo test --workspace                # test everything except the page
 cargo xtask browser-test              # test both pages in Chrome; needs chromedriver and build-local
+cargo xtask check                     # everything CI runs but the engine in Chrome; run it before pushing
 ```
 
 To work on the page, run `cargo xtask fetch-model` and `cargo xtask split-model` once, then `trunk serve --release` in `crates/synapse-web`.

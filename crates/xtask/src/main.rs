@@ -40,6 +40,10 @@ enum Task {
     BuildLocal,
     /// Test the built page in Chrome. Set CHROMEDRIVER, and CHROME if it is not found.
     BrowserTest,
+    /// Run what CI runs, one step at a time, and stop at the first failure. Run it before pushing.
+    ///
+    /// Leaves out only the engine's own tests in Chrome, which need wasm-bindgen's test runner.
+    Check,
 }
 
 fn main() -> Result<()> {
@@ -60,13 +64,42 @@ fn main() -> Result<()> {
         }
         Task::Dist { public_url } => dist(&public_url),
         Task::BuildLocal => build_local(),
-        Task::BrowserTest => {
-            let mut tests = Command::new("cargo");
-            tests.args(["test", "--package", "synapse-e2e", "--", "--ignored"]);
-            ensure!(tests.status()?.success(), "a browser test failed");
-            Ok(())
-        }
+        Task::BrowserTest => browser_test(),
+        Task::Check => check(),
     }
+}
+
+fn browser_test() -> Result<()> {
+    let mut tests = Command::new("cargo");
+    tests.args(["test", "--package", "synapse-e2e", "--", "--ignored"]);
+    ensure!(tests.status()?.success(), "a browser test failed");
+    Ok(())
+}
+
+/// The commands of .github/workflows/ci.yml. Change the two together.
+fn check() -> Result<()> {
+    let cargo = |line: &str| -> Result<()> {
+        println!("\n== cargo {line}");
+        let status = Command::new("cargo").args(line.split(' ')).status()?;
+        ensure!(status.success(), "failed: cargo {line}");
+        Ok(())
+    };
+    cargo("fmt --all --check")?;
+    cargo("clippy --locked --workspace --all-targets -- -D warnings")?;
+    cargo(
+        "clippy --locked --target wasm32-unknown-unknown -p synapse-core -p synapse-protocol \
+         -p synapse-worker -p synapse-web -p synapse-local-web -- -D warnings",
+    )?;
+    model::fetch()?;
+    cargo("test --locked --workspace")?;
+    // The browser test does not build the pages, and an old page fails it or, worse, passes it.
+    println!("\n== both pages");
+    dist("./")?;
+    build_local()?;
+    println!("\n== the pages in Chrome");
+    browser_test()?;
+    println!("\nEverything passed.");
+    Ok(())
 }
 
 fn build_local() -> Result<()> {
