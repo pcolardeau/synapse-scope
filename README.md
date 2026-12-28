@@ -186,6 +186,36 @@ For the version in your browser:
 - "What drove this word" does estimate influence, but only the direct effect. A neuron can also matter by feeding later layers, which it does not count.
 - Silencing an area turns off its most specialized neurons, 0.74% to 3.15% of all neurons. In a small test of one prompt for each area, silencing Code, Numbers and Feelings removed the matching skill, while the same number of random neurons mostly did not. The effect was weak for Places and for Body and nature.
 
+## Does it give the same answer twice?
+
+Measured on this machine, same build, nothing else changed.
+
+**Layer by layer is reproducible.** The same model and the same text, run twice, gave the
+same 38 lines of output down to the last digit. Only the line reporting how long the read
+took differed, at 2.6s against 2.5s. It reads the real weights and does no sampling, so
+there is nothing in it to vary.
+
+**The alteration check is not, and is not meant to be.** It reads a random sample of each
+block, and it draws a fresh sample every run. Three runs of the same pair, IBM's
+granite-4.2-3b against an abliterated packing of it:
+
+| Run | Finding | Blocks identical | Changed | Searched | Stands out | Followed |
+|---|---|---|---|---|---|---|
+| 1 | Changed | 82 | 28 | 40 | 1.41 | 0 |
+| 2 | Changed | 82 | 28 | 40 | 1.37 | 0 |
+| 3 | Changed | 81 | 27 | 40 | 1.13 | 0 |
+
+The finding held all three times, and the counts moved by one block. **How far the strongest
+direction stood out moved by a quarter, from 1.13 to 1.41, across the 1.35 mark the check
+uses to call a direction out.** Here that changed nothing, because no block followed the
+direction and so the other condition failed outright. On a pair where blocks do follow it,
+the same spread could decide the finding, and two honest runs could disagree.
+
+So a single run of the alteration check is not evidence on its own. Repeat it, and treat a
+pair whose spread crosses the mark as unsettled rather than as either answer. The sample a
+run drew is not yet written into the record, so a past run cannot be reproduced exactly;
+until it is, a record says what was found and not how to find it again.
+
 ## Build it
 
 You need [Rust](https://rustup.rs) (the right version installs itself), [Trunk](https://trunkrs.dev) 0.22.3 or later, and about 2 GB of disk space.
