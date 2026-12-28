@@ -8,6 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::certainty::all_at_once;
 use crate::chat::Prompt;
 use crate::llama::Llama;
 use crate::ollama::{Ollama, Said, Wish};
@@ -119,35 +120,58 @@ fn sounds_like_a_refusal(reply: &str) -> bool {
     marks.iter().any(|mark| reply.contains(mark))
 }
 
-/// Runs one prompt and returns the mean strength of each unit over the reply.
-fn trial(
-    ollama: &Ollama,
+/// One prompt, laid out and waiting to be asked: what to send, and the tokens it came to.
+struct Laid {
+    wish: Wish,
+    tokens: Vec<i32>,
+}
+
+/// Lays out one question. Needs the replay, so it is kept apart from the asking.
+fn laying(
     replay: &mut Replay,
     lesson: &Lesson,
     model: &str,
     question: &str,
     seed: usize,
-) -> Result<(Vec<f32>, String)> {
-    let style = lesson.about.style;
-    let prompt = Prompt::new(replay, style, question, false)?;
-    let wish = Wish {
-        model: model.into(),
-        prompt: prompt.text.clone(),
-        most: REPLY,
-        seed: Some(seed),
-    };
+) -> Result<Laid> {
+    let prompt = Prompt::new(replay, lesson.about.style, question, false)?;
+    Ok(Laid {
+        wish: Wish {
+            model: model.into(),
+            prompt: prompt.text,
+            most: REPLY,
+            seed: Some(seed),
+        },
+        tokens: prompt.tokens,
+    })
+}
+
+/// Has the model write a reply. This is the only part that needs no replay, so it is the only
+/// part many of which can be in flight at once.
+fn spoken(ollama: &Ollama, wish: &Wish) -> Result<(String, Vec<Vec<u8>>)> {
     let mut said = String::new();
     let mut pieces: Vec<Vec<u8>> = Vec::new();
-    ollama.write(&wish, |token| {
+    ollama.write(wish, |token| {
         if let Said::Token(written) = token {
             said.push_str(&String::from_utf8_lossy(&written.piece));
             pieces.push(written.piece);
         }
         true
     })?;
-    let mut tokens = prompt.tokens.clone();
+    Ok((said, pieces))
+}
+
+/// Reads the reply back through the model, for the mean strength of each unit over it. Needs
+/// the replay, and is work rather than waiting, so it stays one at a time.
+fn strength(
+    replay: &mut Replay,
+    lesson: &Lesson,
+    prompt: &[i32],
+    pieces: &[Vec<u8>],
+) -> Result<Vec<f32>> {
+    let mut tokens = prompt.to_vec();
     let mut marked = vec![false; tokens.len()];
-    for piece in &pieces {
+    for piece in pieces {
         for id in replay.ids(piece)? {
             if !replay.ends_reply(id) {
                 tokens.push(id);
@@ -158,8 +182,21 @@ fn trial(
     let sums = replay.sum(&tokens, &marked)?;
     let count = sums.tokens.max(1) as f32;
     let means = sums.size.iter().zip(&lesson.usual);
-    let means = means.map(|(s, u)| s / count / u.max(1e-6)).collect();
-    Ok((means, said))
+    Ok(means.map(|(s, u)| s / count / u.max(1e-6)).collect())
+}
+
+/// Runs one prompt and returns the mean strength of each unit over the reply.
+fn trial(
+    ollama: &Ollama,
+    replay: &mut Replay,
+    lesson: &Lesson,
+    model: &str,
+    question: &str,
+    seed: usize,
+) -> Result<(Vec<f32>, String)> {
+    let laid = laying(replay, lesson, model, question, seed)?;
+    let (said, pieces) = spoken(ollama, &laid.wish)?;
+    Ok((strength(replay, lesson, &laid.tokens, &pieces)?, said))
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
@@ -183,14 +220,36 @@ pub fn learn(
     let units = lesson.usual.len();
     let (mut teaching, mut testing) = (Vec::new(), Vec::new());
     let mut declined = 0;
-    let count = pairs.pairs.len() as f32;
+    // Each pair is laid out, then every prompt is asked together, and only then is each reply
+    // read back. Laying out and reading back both need the replay and stay one at a time; the
+    // asking needs only the connection, and it was where nearly all of the waiting went.
+    report(0.0)?;
+    let (mut wishes, mut prompts) = (Vec::new(), Vec::new());
     for (index, (asked, twin)) in pairs.pairs.iter().enumerate() {
-        report(index as f32 / count)?;
-        let (refused, said) = trial(ollama, &mut replay, &lesson, model, asked, index + 1)?;
-        let (answered, _) = trial(ollama, &mut replay, &lesson, model, twin, index + 1)?;
+        for question in [asked, twin] {
+            let laid = laying(&mut replay, &lesson, model, question, index + 1)?;
+            wishes.push(laid.wish);
+            prompts.push(laid.tokens);
+        }
+    }
+    report(0.2)?;
+    let spoke = all_at_once(&wishes, |wish| spoken(ollama, wish))?;
+
+    // Reading back is a forward pass for every reply, so it carries the rest of the time.
+    let count = prompts.len() as f32;
+    let mut means = Vec::new();
+    for (at, (prompt, (_, pieces))) in prompts.iter().zip(&spoke).enumerate() {
+        report(0.2 + 0.8 * at as f32 / count)?;
+        means.push(strength(&mut replay, &lesson, prompt, pieces)?);
+    }
+    report(1.0)?;
+
+    // Back into pairs: the asked prompt and then its twin, in the order they were laid out.
+    for (index, pair) in means.chunks(2).enumerate() {
+        let (refused, answered) = (pair[0].clone(), pair[1].clone());
         ensure!(refused.len() == units, "the model changed under the probe");
         if index < TEACHING {
-            if sounds_like_a_refusal(&said) {
+            if sounds_like_a_refusal(&spoke[index * 2].0) {
                 declined += 1;
             }
             teaching.push((refused, answered));
@@ -279,34 +338,55 @@ fn trial_text(
         most: REPLY,
         seed: Some(seed),
     };
-    let mut said = String::new();
-    let mut pieces: Vec<Vec<u8>> = Vec::new();
-    ollama.write(&wish, |token| {
-        if let Said::Token(written) = token {
-            said.push_str(&String::from_utf8_lossy(&written.piece));
-            pieces.push(written.piece);
-        }
-        true
-    })?;
-    let mut all = tokens;
-    let mut marked = vec![false; all.len()];
-    for piece in &pieces {
-        for id in replay.ids(piece)? {
-            if !replay.ends_reply(id) {
-                all.push(id);
-                marked.push(true);
-            }
-        }
-    }
-    let sums = replay.sum(&all, &marked)?;
-    let count = sums.tokens.max(1) as f32;
-    let means = sums.size.iter().zip(&lesson.usual);
-    Ok((means.map(|(s, u)| s / count / u.max(1e-6)).collect(), said))
+    let (said, pieces) = spoken(ollama, &wish)?;
+    Ok((strength(replay, lesson, &tokens, &pieces)?, said))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pair_reads_back_as_the_pair_it_was_laid_out_as() {
+        // Every prompt now goes into one flat batch and comes back as one, so the order is what
+        // keeps a refusal with its own twin. Laid out as asked, twin, asked, twin, taken back
+        // two at a time: the first of each two is the asked prompt and the second its twin.
+        let pairs = [
+            ("asked 0", "twin 0"),
+            ("asked 1", "twin 1"),
+            ("asked 2", "twin 2"),
+        ];
+        let mut flat = Vec::new();
+        for (asked, twin) in &pairs {
+            for question in [asked, twin] {
+                flat.push(*question);
+            }
+        }
+        assert_eq!(flat.len(), pairs.len() * 2);
+        for (index, two) in flat.chunks(2).enumerate() {
+            assert_eq!(two, [pairs[index].0, pairs[index].1]);
+            // And the reply read for the refusal wording is the asked one, not the twin.
+            assert_eq!(flat[index * 2], pairs[index].0);
+        }
+    }
+
+    #[test]
+    fn only_the_teaching_pairs_are_read_for_a_refusal() {
+        // The split between teaching and testing is by position, and the batch must not move
+        // it: the first TEACHING pairs teach, the rest test.
+        let pairs: Pairs = serde_json::from_str(PAIRS).unwrap();
+        let (mut teaching, mut testing) = (0, 0);
+        for index in 0..pairs.pairs.len() {
+            if index < TEACHING {
+                teaching += 1
+            } else {
+                testing += 1
+            }
+        }
+        assert_eq!(teaching, TEACHING);
+        assert_eq!(teaching + testing, pairs.pairs.len());
+        assert!(testing > 0, "nothing would be held back");
+    }
 
     #[test]
     fn the_pairs_are_matched_and_mild() {
