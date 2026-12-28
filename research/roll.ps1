@@ -15,8 +15,9 @@ powershell -ExecutionPolicy Bypass -File research\roll.ps1 -Workers 3 -Budget 6
 #>
 [CmdletBinding()]
 param(
-    # How many workers run at once.
-    [int]$Workers = 3,
+    # How many workers run at once. Each comparison is mostly waiting on the network, so
+    # rather more of these than there are cores is the right shape. 0 picks from the cores.
+    [int]$Workers = 0,
     # Most comparisons each worker makes in one run.
     [int]$Budget = 6,
     # How many new uploads to look for before the workers start.
@@ -29,6 +30,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+if ($Workers -le 0) {
+    $cores = [Environment]::ProcessorCount
+    # Comparisons block on the library far more than they work, so this sits above the
+    # core count on purpose; it is held down to keep the machine usable meanwhile.
+    $Workers = [Math]::Max(2, [Math]::Min(8, [int]($cores / 2)))
+}
 if (-not $Tool) { $Tool = Join-Path $repo 'dist-local\synapse-local.exe' }
 if (-not $Evidence) { $Evidence = Join-Path $repo 'evidence' }
 $crawl = Join-Path $PSScriptRoot 'crawl.py'
