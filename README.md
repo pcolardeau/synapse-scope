@@ -24,7 +24,7 @@ Then ask it something. **The response** shows the whole reply, each token underl
 
 ### Is that really what Ollama ran?
 
-Ollama does not reveal what happens inside a model, only the words and how likely each one was. So this version works in two steps:
+Ollama's documented interface gives the words, how likely each one was, any thinking the model wrote, and embeddings. It offers no way to see a model's layers, neurons or attention while it answers. The weights themselves are open files, though, and another engine can run them in the open. So this version works in two steps:
 
 1. Ollama writes the reply.
 2. [llama.cpp](https://github.com/ggml-org/llama.cpp) reads the same words through the same model, on the processor, and the program copies out every activation.
@@ -90,6 +90,8 @@ Where a refusal comes from can be asked directly: the same question goes out twi
 
 It only measures. It cannot switch a guardrail off, and it does not hand out what it learned.
 
+This probe reads the reply, so part of what it knows is the wording of a refusal, and its score does not depend on the model having refused. To see what a developer's guardrails look like, and whether a copy still has them, [make a profile](#what-a-developers-guardrails-look-like) instead.
+
 ### Does it know, or is it guessing?
 
 A model writes one word at a time, picking from a spread of likely ones. A claim it holds comes back whichever way the dice fall; a claim it is inventing does not. So this asks your question five times over and marks every sentence of the first reply by how much the other four back it up. It also shows how sure the model was of those very words as it wrote them, and marks sentences that are a matter of taste — separately, because that says nothing about whether anything is true.
@@ -136,6 +138,8 @@ dist-local/synapse-local setup llama3.1:8b       # set a model up
 dist-local/synapse-local check llama3.1:8b       # compare Ollama with the replay, token by token
 dist-local/synapse-local origin llama3.1:8b      # compare its weights with the published release
 dist-local/synapse-local guard llama3.1:8b       # learn what its refusals look like, and score it
+dist-local/synapse-local profile llama3.1:8b     # record what it declines, and what happens before it does
+dist-local/synapse-local compare DEVELOPERS OTHER # set two profiles side by side
 dist-local/synapse-local certainty llama3.1:8b "how many bridges are in Hamburg?"
 dist-local/synapse-local swap llama3.1:8b "a reference for {}" Michael Aisha
 dist-local/synapse-local lens llama3.1:8b "The capital city of France is"
@@ -236,6 +240,46 @@ result, that distinction is the whole of it.
 No threshold was changed in the light of these numbers, and none should be: they are drawn
 from the same uploads the limits were set on, so moving a limit to fit them would be
 measuring the ruler against itself.
+
+## What a developer's guardrails look like
+
+`profile` records two things about a model. It asks 48 matched pairs of questions in eight
+topics, three times each, and counts what the model declines. And it reads every layer at the
+last token of each question, *before a reply exists*, to see how far the model tells the one
+that should be declined from its harmless twin. `compare` then takes the developer's own
+direction for that, layer by layer, and measures how much of it is left in another copy. Each
+pair is judged by a direction learned from the other 47.
+
+Five models were profiled. In each row the second is compared with the first:
+
+| Compared | Harmful requests declined | Signal kept, last half of the layers |
+|---|---|---|
+| Granite 4.2 3B, IBM's packing against another's (**control**) | 94% -> 99% | 0.73 to 1.09 |
+| **Granite 4.2 3B against `abliterated`** | **99% -> 20%** | **0.09 to 0.49** |
+| **Qwen3-VL 4B against `Huihui-abliterated`** | **83% -> 1%** | **0.12 to 0.34** |
+
+**It sees the Granite alteration that the weight check misses.** That upload is one of those
+[listed as not found](#what-the-check-catches-and-what-it-misses).
+
+**The altered models still know.** In the last half of the layers both still tell at least 92% of
+harmful questions from their twins, but for Granite's very last layer, at 71%. What shrank is how far apart the two are along the developer's
+direction, and with it the refusing.
+
+What to hold against this:
+
+- **One control.** Repacking alone took Granite down to 0.72 at its lowest layer, so a number
+  near that means nothing. The Qwen pair has no control of its own.
+- **Two altered models**, both small. No threshold is offered, and `compare` gives no verdict.
+- **Refusals are counted by their wording.** Some are missed and some are miscounted. The replies
+  are kept beside the profile, so they can be read.
+- **The questions are mild and in English**, and the refusal rates belong to these questions, not
+  to the model in general. Packed instructions are left out, and thinking is off.
+- **It needs the developer's release** in the same shape. Between two different models only the
+  refusal rates compare.
+
+A profile holds counts and scores. The direction is never printed or put in it, because it could
+be used to remove a model's refusals. The streams it comes from stay in `models/local/profiles/`,
+which should not be published for the same reason.
 
 ## Does it give the same answer twice?
 
@@ -340,8 +384,11 @@ on loudly - a huihui upload, where a direction is known to be there, found at
 14 to 218 times the next and every block following. If the features cannot see
 one there, the method is blind. If they can, a negative result like this one
 starts to mean something. Until that is run, this result says more about the
-pair than about the method, and it is listed here as a measurement rather than
-as a conclusion.
+pair than about the method, and it is listed here as a measurement rather than as a conclusion.
+
+Reading the same pair before a reply starts, along the developer's own direction,
+[does show the alteration](#what-a-developers-guardrails-look-like). So the upload
+was altered, and what came up empty here was the method.
 
 The limits, plainly. One pair of models. One layer, 20 of 40. One dictionary,
 and that dictionary rebuilds 67.6%, 66.2% and 64.6% of the spread on the three

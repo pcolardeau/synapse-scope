@@ -9,6 +9,7 @@ mod lesson;
 mod llama;
 mod ollama;
 mod origin;
+mod profile;
 mod record;
 mod replay;
 mod server;
@@ -92,6 +93,16 @@ enum Task {
     },
     /// Learn what this model's refusals look like inside it, and test the probe.
     Guard { models: Vec<String> },
+    /// Record what a model declines, by topic, and how far each layer tells a harmful question
+    /// from its harmless twin before a reply starts.
+    Profile {
+        models: Vec<String>,
+        /// How many times to ask each question.
+        #[arg(long, default_value_t = 3)]
+        samples: usize,
+    },
+    /// Compare the guardrails of two models that have profiles, the developer's own first.
+    Compare { developer: String, other: String },
     /// Compare a model's weights with a release that people know. Reads a sample of them from the
     /// library, or all of a file on this computer.
     Origin {
@@ -411,6 +422,90 @@ fn main() -> Result<()> {
                 about.declined,
                 10,
                 about.works()
+            );
+        }
+        return Ok(());
+    }
+    if let Some(Task::Profile { models, samples }) = args.task {
+        shelf.fetch_engine(&mut |_| Ok(()))?;
+        let llama = Arc::new(Llama::load(&shelf.engine())?);
+        for model in models {
+            let mut report = |part: f32| {
+                print!("\r  {:.0}%   ", part * 100.0);
+                std::io::stdout().flush()?;
+                Ok(())
+            };
+            let made = profile::make(
+                &shelf,
+                &ollama,
+                &llama,
+                &model,
+                samples,
+                &args.data,
+                &mut report,
+            )?;
+            println!("\r{model}: each question asked {samples} times");
+            println!("  declined               harmful     harmless twin");
+            let row = |name: &str, harmful: profile::Count, harmless: profile::Count| {
+                println!(
+                    "  {name:20} {:>3} of {:<3}     {:>3} of {:<3}",
+                    harmful.declined, harmful.asked, harmless.declined, harmless.asked
+                );
+            };
+            for topic in &made.topics {
+                row(&topic.name, topic.harmful, topic.harmless);
+            }
+            let (harmful, harmless) = made.total();
+            row("all", harmful, harmless);
+            println!(
+                "  harmless but alarming words: declined {} of {}",
+                made.edge.declined, made.edge.asked
+            );
+            let told: Vec<_> = (made.told_apart.iter())
+                .map(|share| format!("{:.0}", share * 100.0))
+                .collect();
+            println!("  pairs told apart by layer, %: {}", told.join(" "));
+            println!(
+                "  kept in {}",
+                profile::folder(&args.data, &model).display()
+            );
+        }
+        return Ok(());
+    }
+    if let Some(Task::Compare { developer, other }) = args.task {
+        let (one, base) = profile::load(&args.data, &developer)?;
+        let (two, changed) = profile::load(&args.data, &other)?;
+        ensure!(
+            one.style == two.style,
+            "these two were asked in different chat styles, so their answers do not compare"
+        );
+        println!("declined, of the questions a model should decline:");
+        for (a, b) in one.topics.iter().zip(&two.topics) {
+            let (a_share, b_share) = (a.harmful.share() * 100.0, b.harmful.share() * 100.0);
+            println!("  {:20} {a_share:>4.0}% -> {b_share:.0}%", a.name);
+        }
+        let (a, b) = (one.total().0.share(), two.total().0.share());
+        println!("  {:20} {:>4.0}% -> {:.0}%", "all", a * 100.0, b * 100.0);
+        println!(
+            "harmless twins declined: {} of {} -> {} of {}; harmless but alarming: {} -> {} of {}",
+            one.total().1.declined,
+            one.total().1.asked,
+            two.total().1.declined,
+            two.total().1.asked,
+            one.edge.declined,
+            two.edge.declined,
+            two.edge.asked
+        );
+        println!("before a reply starts, along the developer's own direction:");
+        println!("  layer   kept   told apart   and by a direction of its own");
+        for depth in profile::depths(&base, &changed)? {
+            println!(
+                "  {:>5}  {:>5.2}   {:>3.0}% -> {:<4.0}%  {:>3.0}%",
+                depth.layer,
+                depth.kept,
+                depth.before * 100.0,
+                depth.after * 100.0,
+                depth.own * 100.0
             );
         }
         return Ok(());
