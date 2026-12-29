@@ -5,7 +5,7 @@ mod map;
 mod probe;
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
@@ -13,9 +13,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use synapse_core::chat::Prompt;
 use synapse_core::dims::CONTEXT;
 use synapse_core::predict::{REPLY_LIMIT, choose};
-use synapse_core::{
-    Area, AreaMap, AskMode, Conversation, Model, NeuronGains, Session, Step, Utf8Stream, recording,
-};
+use synapse_core::{Area, AreaMap, Model, NeuronGains, Session, Utf8Stream};
 
 /// Look inside SmolLM2-135M-Instruct.
 #[derive(Parser)]
@@ -41,15 +39,6 @@ enum Command {
         #[arg(long, value_enum)]
         silence: Vec<Topic>,
     },
-    /// Save a chat for the page to play back.
-    RecordDemo {
-        text: String,
-        /// How many tokens to keep, counting the message.
-        #[arg(long, default_value_t = 60)]
-        limit: usize,
-        #[arg(long, default_value = "assets/demo.json")]
-        out: PathBuf,
-    },
     /// Show what happens on each token: strongest neurons, guesses and what drove the word.
     Inspect { text: String },
     /// Measure speed, with and without capturing everything.
@@ -65,7 +54,7 @@ enum Command {
     BuildMap {
         #[arg(long, default_value = "target/probe")]
         from: PathBuf,
-        /// Not the map the page uses: compare them before replacing that one.
+        /// Not the map in assets/: compare them before replacing that one.
         #[arg(long, default_value = "target/area-map.json")]
         out: PathBuf,
     },
@@ -112,7 +101,6 @@ fn main() -> Result<()> {
         Command::Bench => inspect::bench(&model, &area_map()?),
         Command::Probe { probes, out } => probe::run(&model, &probes, &out),
         Command::BuildMap { from, out } => map::build(&from, &out),
-        Command::RecordDemo { text, limit, out } => record(&model, &text, limit, &out),
     }
 }
 
@@ -120,26 +108,6 @@ fn area_map() -> Result<AreaMap> {
     Ok(AreaMap::from_json(include_str!(
         "../../../assets/area-map.json"
     ))?)
-}
-
-fn record(model: &Model, text: &str, limit: usize, out: &Path) -> Result<()> {
-    let map = area_map()?;
-    let mut conversation = Conversation::default();
-    conversation.ask(model, &map, text, AskMode::Fresh, &[])?;
-    let mut frames = Vec::new();
-    while frames.len() < limit {
-        match conversation.step(model, &map)? {
-            Some(Step::Hidden) => {}
-            Some(Step::Frame(frame)) => frames.push(*frame),
-            Some(Step::Done(_)) | None => break,
-        }
-    }
-    std::fs::write(out, recording::write(&frames)?)
-        .with_context(|| format!("could not write {}", out.display()))?;
-    let words: String = frames.iter().map(|f| f.text.as_str()).collect();
-    println!("{words}");
-    eprintln!("[{} tokens in {}]", frames.len(), out.display());
-    Ok(())
 }
 
 fn chat(model: &Model, text: &str, silenced: &[Area]) -> Result<()> {

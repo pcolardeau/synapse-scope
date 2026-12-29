@@ -6,7 +6,11 @@ if not exist "dist-local\synapse-local.exe" (
     echo Building Synapse Scope. This happens once and takes a few minutes.
     cargo xtask build-local || goto failed
 )
-"dist-local\synapse-local.exe" %* || goto failed
+rem Kept to 4 processor threads, so that a reply does not load every core. Ollama is not limited.
+set "limit=/affinity F"
+if %NUMBER_OF_PROCESSORS% LSS 4 set "limit="
+start "" /b /wait %limit% "dist-local\synapse-local.exe" %*
+if not "%errorlevel%"=="0" goto failed
 exit /b 0
 
 :failed

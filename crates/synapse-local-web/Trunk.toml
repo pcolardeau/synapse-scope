@@ -5,4 +5,4 @@ public_url = "./"
 [[hooks]]
 stage = "post_build"
 command = "cargo"
-command_arguments = ["xtask", "finish-page", "--without-model"]
+command_arguments = ["xtask", "finish-page"]

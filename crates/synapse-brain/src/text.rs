@@ -1,4 +1,4 @@
-//! How values are written on both pages.
+//! How values are written on the page.
 
 use synapse_core::frame::decode_strength;
 

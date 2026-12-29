@@ -93,10 +93,10 @@ pub fn build(from: &Path, out: &Path) -> Result<()> {
     AreaMap::from_json(&text).context("the new map is not valid")?;
     std::fs::write(out, text).with_context(|| format!("could not write {}", out.display()))?;
     println!(
-        "Saved in {}. The page still uses assets/area-map.json.",
+        "Saved in {}. assets/area-map.json is unchanged.",
         out.display()
     );
-    println!("Average strength by area, for area-meta.json: {base:.4?}");
+    println!("Average strength by area: {base:.4?}");
     Ok(())
 }
 

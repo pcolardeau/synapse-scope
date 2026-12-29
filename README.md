@@ -2,14 +2,7 @@
 
 Watch what happens inside a language model while it answers you. Every dot is a real part of the model, and every flash is measured.
 
-There are two versions:
-
-| | In your browser | Your own models |
-|---|---|---|
-| **Model** | SmolLM2, which is small (135 million weights) | The ones [Ollama](https://ollama.com) runs on your computer, such as Llama 3.1 8B |
-| **Dots** | 46,080 neurons | One for each neuron (458,752 in Llama 3.1 8B), or for each expert in a mixture-of-experts model |
-| **You need** | A browser. Nothing to install. | Windows and Ollama |
-| **Your messages** | Never leave the page | Never leave your computer |
+It works with the models that [Ollama](https://ollama.com) runs on your computer, such as Llama 3.1 8B. There is one dot for each neuron (458,752 in Llama 3.1 8B), or for each expert in a mixture-of-experts model. You need Windows and Ollama, and your messages never leave your computer.
 
 ## Look inside your own models
 
@@ -129,6 +122,7 @@ The first must fire and the second must not, which is how the margin was set. It
 - **Which models.** Those from Ollama's library that chat in the Llama 3 or ChatML style, such as Llama 3 and Qwen. Setting up any other model ends with a message that says why it cannot be shown.
 - **Mixture-of-experts models** have too many neurons to draw. Each dot is a whole expert instead, lit by how much the model relied on it.
 - **Limits.** A chat holds 4,096 tokens and a reply 250. Thinking is switched off. Areas cannot be silenced.
+- **Processor.** `Synapse Scope.cmd` keeps the program to 4 processor threads, so that a reply does not load every core. Ollama runs separately and is not limited. Starting `synapse-local` directly sets no limit.
 - **Privacy.** The program only listens on your own computer, and only answers its own page. Your chats never leave it. The internet is used for two things: setting a model up, and reading a published release to compare weights against. Nothing is ever looked up about what a model *said*.
 
 ### From a terminal
@@ -149,42 +143,15 @@ dist-local/synapse-local                         # open the page
 
 Only Windows on x86-64 has a download, and only there does the program fetch llama.cpp by itself. Elsewhere, build it yourself, and it says which llama.cpp release to put where. That has not been tested.
 
-## The version in your browser
-
-![The page: a brain-shaped cloud of colored dots, with a conversation beside it](docs/screenshot.png)
-
-The page opens with a recording. Send a message, and it downloads the model once (98 MB) and runs it in your browser. There is no server and no tracking.
-
-### What it shows
-
-- **The brain.** One dot for each neuron. Each token sweeps through the 30 layers in order.
-- **The conversation.** One element for each token. Earlier words light up by how much attention the current one pays them.
-- **Areas.** Seven groups of neurons, each compared with its own average. Six can be silenced, to see how the reply changes.
-- **How the next word takes shape.** The model's best guess after 5, 10, 15, 20, 25, 28 and 30 layers.
-- **Attention heads.** All 270, and where each one looks.
-- **Single neurons.** What each one fires on, and which words it pushes toward and away from.
-- **What drove this word.** How much each neuron and layer raised or lowered the score of the word that came next.
-
-### Known limits
-
-- The model is tiny and often wrong. Try the example prompts first.
-- It remembers 512 tokens, about 350 words. A longer chat starts over, and a very long message is cut. The page says so when either happens.
-- Replies stop at 120 tokens.
-- There is no randomness, so one build always gives the same reply. Two builds can differ: rounding decides near ties.
-- It needs WebAssembly SIMD, and WebGL2 for the brain. Without them, the rest of the page still works.
-- The loaded model takes about 125 MB of memory, and a full chat up to 60 MB more. Phones have not been tested.
-
 ## What is real, and what is not
-
-For both versions:
 
 - The weights are fixed. What varies from token to token is the **activations**, and those are what the page shows.
 - Brightness is a neuron's strength compared with its own usual level. **It is not importance.**
 - The brain shape is drawn. A language model has no physical layout. **Layer by layer** is the exception: it is computed from the model's own output matrix, and nothing about it is drawn.
-- The areas come from running 60 chats on six topics and filing each neuron under the topic it responded to most. In 24 further chats, the matching area lit up most every time, in the browser's model and in the four others tested. Neurons without a clear favorite are called General.
+- The areas come from running 60 chats on six topics and filing each neuron under the topic it responded to most. In 24 further chats, the matching area lit up most every time, in SmolLM2 and in the four others tested. Neurons without a clear favorite are called General.
 - Findings about single neurons do not carry over to other models.
 
-For the version in your browser:
+For SmolLM2, the small model that the engine's tests and `synapse-cli` use:
 
 - About half the neurons (23,063) are General.
 - "What drove this word" does estimate influence, but only the direct effect. A neuron can also matter by feeding later layers, which it does not count.
@@ -416,17 +383,14 @@ features in use to 8,069. That needs a better method, not a longer run.
 You need [Rust](https://rustup.rs) (the right version installs itself), [Trunk](https://trunkrs.dev) 0.22.3 or later, and about 2 GB of disk space.
 
 ```sh
-cargo xtask dist                      # download the model and build the browser version into dist/
-cargo xtask build-local               # build the version for your own models into dist-local/
+cargo xtask build-local               # build the program and its page into dist-local/
 cargo xtask fetch-model               # only download the model, for the tests
 cargo test --workspace                # test everything except the page
-cargo xtask browser-test              # test both pages in Chrome; needs chromedriver and build-local
+cargo xtask browser-test              # test the page in Chrome; needs chromedriver and build-local
 cargo xtask check                     # everything CI runs but the engine in Chrome; run it before pushing
 ```
 
-To work on the page, run `cargo xtask fetch-model` and `cargo xtask split-model` once, then `trunk serve --release` in `crates/synapse-web`.
-
-There is a command-line tool as well:
+There is a command-line tool for SmolLM2 as well. Run `cargo xtask fetch-model` first:
 
 ```sh
 cargo run --release -p synapse-cli -- chat "What is 12 plus 30?" --silence numbers
@@ -439,18 +403,16 @@ cargo run --release -p synapse-cli -- --help
 | Crate | What it does |
 |---|---|
 | `synapse-core` | Reads the model file, runs it, and records every activation. No web code. |
-| `synapse-worker` | Runs the core in a Web Worker, with SIMD. Downloads and checks the model. |
-| `synapse-web` | The page: Leptos for the panels, WebGL2 for the brain. |
-| `synapse-brain` | The brain itself, which both pages share. |
-| `synapse-protocol` | The messages between a page and its engine. |
+| `synapse-brain` | The brain itself, drawn with WebGL2. |
+| `synapse-protocol` | The messages between the page and the program that serves it. |
 | `synapse-local` | Chats through Ollama, replays through llama.cpp, and serves the page. |
-| `synapse-local-web` | The page for your own models. |
-| `synapse-cli` | The same engine in a terminal, and the tools that made the area map. |
+| `synapse-local-web` | The page: Leptos for the panels. |
+| `synapse-cli` | The core in a terminal, and the tools that made the area map. |
 | `synapse-e2e` | Tests of the finished page in a real browser. |
-| `xtask` | Downloads the model and builds the page. |
+| `xtask` | Downloads the test model and builds the page. |
 
 The engine is checked against numbers measured from an earlier C version and from llama.cpp, both natively and in Chrome. [SPEC.md](SPEC.md) has the details.
 
 ## Credits
 
-The model is [SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) by Hugging Face, under Apache 2.0. The font is [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk). See [NOTICE](NOTICE). The code here is under the [MIT License](LICENSE).
+The engine is tested on [SmolLM2-135M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) by Hugging Face, under Apache 2.0. The font is [Hanken Grotesk](https://github.com/marcologous/hanken-grotesk). See [NOTICE](NOTICE). The code here is under the [MIT License](LICENSE).

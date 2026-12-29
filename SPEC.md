@@ -2,6 +2,8 @@
 
 Build a Rust version of an existing, working LLM visualizer. A small chat model (SmolLM2-135M-Instruct) runs live in the browser while the page shows every MLP neuron and attention head firing on each token.
 
+**The browser version was removed after 1.3.0.** `synapse-web`, `synapse-worker`, the opening recording, `split-model`, `dist` and `pages.yml` no longer exist, so what this document says about them is history. The engine, its numbers and its tests still follow it.
+
 This document is written for Claude Code. The working C and JavaScript version is in `reference/`, with test data in `fixtures/`. Port from it. Do not redesign what already works. `reference/rust-proof/` is a small native Rust engine written from this document to test it. Use it to compare numbers, not as the design: it is scalar, slow and was not written for production.
 
 ## 0. How to use this document

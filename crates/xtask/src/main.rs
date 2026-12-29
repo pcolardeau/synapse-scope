@@ -21,22 +21,9 @@ struct Args {
 enum Task {
     /// Download the model to models/ and verify it. Does nothing if a valid copy is there.
     FetchModel,
-    /// Cut the model into the parts that the page downloads.
-    SplitModel,
-    /// Put the model parts and the script hashes into a built page. Trunk runs this by itself.
-    FinishPage {
-        site: Option<PathBuf>,
-        /// The page does not run the small model, so leave that out.
-        #[arg(long)]
-        without_model: bool,
-    },
-    /// Fetch and split the model, and build the page with it, ready to publish.
-    Dist {
-        /// The address the page will have, such as /synapse-scope/. The default works anywhere.
-        #[arg(long, default_value = "./")]
-        public_url: String,
-    },
-    /// Build the version for your own Ollama models into dist-local/.
+    /// Put the script hashes into the built page. Trunk runs this by itself.
+    FinishPage { site: Option<PathBuf> },
+    /// Build the program and its page into dist-local/.
     BuildLocal,
     /// Test the built page in Chrome. Set CHROMEDRIVER, and CHROME if it is not found.
     BrowserTest,
@@ -49,20 +36,11 @@ enum Task {
 fn main() -> Result<()> {
     match Args::parse().task {
         Task::FetchModel => model::fetch(),
-        Task::SplitModel => model::split(),
-        Task::FinishPage {
-            site,
-            without_model,
-        } => {
+        Task::FinishPage { site } => {
             let site = site.or_else(|| std::env::var_os("TRUNK_STAGING_DIR").map(PathBuf::from));
             let site = site.context("say where the page is")?;
-            page::allow_scripts(&site.join("index.html"))?;
-            if without_model {
-                return Ok(());
-            }
-            model::place(&site)
+            page::allow_scripts(&site.join("index.html"))
         }
-        Task::Dist { public_url } => dist(&public_url),
         Task::BuildLocal => build_local(),
         Task::BrowserTest => browser_test(),
         Task::Check => check(),
@@ -88,15 +66,14 @@ fn check() -> Result<()> {
     cargo("clippy --locked --workspace --all-targets -- -D warnings")?;
     cargo(
         "clippy --locked --target wasm32-unknown-unknown -p synapse-core -p synapse-protocol \
-         -p synapse-worker -p synapse-web -p synapse-local-web -- -D warnings",
+         -p synapse-local-web -- -D warnings",
     )?;
     model::fetch()?;
     cargo("test --locked --workspace")?;
-    // The browser test does not build the pages, and an old page fails it or, worse, passes it.
-    println!("\n== both pages");
-    dist("./")?;
+    // The browser test does not build the page, and an old page fails it or, worse, passes it.
+    println!("\n== the page");
     build_local()?;
-    println!("\n== the pages in Chrome");
+    println!("\n== the page in Chrome");
     browser_test()?;
     println!("\nEverything passed.");
     Ok(())
@@ -127,18 +104,5 @@ fn build_local() -> Result<()> {
     fs::copy(&from, root.join("dist-local").join(&program))
         .context("could not replace the program. Is it still running?")?;
     println!("Start it with \"Synapse Scope.cmd\", or dist-local/{program} from this folder.");
-    Ok(())
-}
-
-fn dist(public_url: &str) -> Result<()> {
-    model::fetch()?;
-    model::split()?;
-    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../synapse-web");
-    let status = Command::new("trunk")
-        .args(["build", "--release", "--locked", "--public-url", public_url])
-        .current_dir(web)
-        .status()
-        .context("could not run Trunk: `cargo install --locked trunk`")?;
-    ensure!(status.success(), "the page did not build");
     Ok(())
 }
