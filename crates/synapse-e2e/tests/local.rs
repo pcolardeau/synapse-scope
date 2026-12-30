@@ -13,6 +13,8 @@ use synapse_protocol::local::{
     Source, Step, Swap, Unit, Update, write,
 };
 
+use synapse_protocol::local::{Grade, Intake, Remark};
+
 const SOON: Duration = Duration::from_secs(60);
 const LAYERS: usize = 3;
 const UNITS: usize = 100;
@@ -187,6 +189,20 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                         source: Source::Ollama,
                         listed: Some("aa".repeat(32)),
                         read: Some("bb".repeat(32)),
+                    }),
+                    intake: Some(Intake {
+                        grade: Grade::Look,
+                        remarks: vec![Remark {
+                            grade: Grade::Look,
+                            what: "500 bytes follow the last block".into(),
+                        }],
+                        size: 1000,
+                        version: 3,
+                        blocks: 40,
+                        settings: 20,
+                        design: Some("llama".into()),
+                        title: None,
+                        confined: true,
                     }),
                     around: Some(vec![Difference {
                         what: "the hidden instructions".into(),
@@ -373,7 +389,10 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     page.click("#compare")?;
     page.wait("document.querySelector('.found') !== null", SOON)?;
     // A file that is not what its name says comes before what was found in it.
-    ensure!(page.text(".found")?.contains("not what its name says"));
+    let first = page.text("#origin")?;
+    ensure!(first.starts_with("The file can be read"), "{first}");
+    ensure!(first.contains("500 bytes follow the last block"), "{first}");
+    ensure!(page.text("#signals")?.contains("needs a look"));
     ensure!(
         page.text(".found:not(.warning)")?
             .contains("A direction was taken out")

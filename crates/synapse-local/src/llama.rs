@@ -1,6 +1,6 @@
 //! The parts of llama.cpp that the replay needs, loaded from its released libraries.
 //!
-//! All `unsafe` code of this crate is here. The layouts below belong to release [`RELEASE`] only.
+//! All `unsafe` code of this crate is here and in confine.rs. The layouts below belong to release [`RELEASE`] only.
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;

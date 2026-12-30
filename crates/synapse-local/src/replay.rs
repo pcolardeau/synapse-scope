@@ -244,6 +244,7 @@ pub struct Replay {
 
 impl Replay {
     pub fn load(llama: &Arc<Llama>, file: &Path) -> Result<Self> {
+        crate::intake::gate(file)?;
         let threads = std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).max(1));
         let capture = Capture {
             mode: Mode::Off,

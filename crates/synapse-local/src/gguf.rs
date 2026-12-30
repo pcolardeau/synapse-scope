@@ -18,7 +18,11 @@ const TRIES: usize = 4;
 
 pub enum Place {
     Here(PathBuf),
-    There { url: String, agent: ureq::Agent },
+    There {
+        url: String,
+        agent: ureq::Agent,
+        size: u64,
+    },
 }
 
 impl Place {
@@ -34,11 +38,22 @@ impl Place {
         let status = reply.status().as_u16();
         ensure!(status == 206, "the library answered {status}");
         let url = reply.get_uri().to_string();
-        Ok(Self::There { url, agent })
+        // Such as "bytes 0-0/4920753328".
+        let range = reply.headers().get("Content-Range");
+        let size = range.and_then(|r| r.to_str().ok()?.rsplit_once('/')?.1.parse().ok());
+        let size = size.context("the library did not say how large the file is")?;
+        Ok(Self::There { url, agent, size })
+    }
+
+    pub fn size(&self) -> Result<u64> {
+        Ok(match self {
+            Self::Here(file) => file.metadata()?.len(),
+            Self::There { size, .. } => *size,
+        })
     }
 
     /// Up to `count` bytes, fewer only at the end of the file.
-    fn read(&self, from: u64, count: u64) -> Result<Vec<u8>> {
+    pub fn read(&self, from: u64, count: u64) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         match self {
             Self::Here(file) => {
@@ -46,7 +61,7 @@ impl Place {
                 file.seek(SeekFrom::Start(from))?;
                 file.take(count).read_to_end(&mut bytes)?;
             }
-            Self::There { url, agent } => {
+            Self::There { url, agent, .. } => {
                 let range = format!("bytes={from}-{}", from + count.max(1) - 1);
                 let attempt = || -> Result<Vec<u8>> {
                     let reply = agent.get(url).header("Range", &range).call()?;

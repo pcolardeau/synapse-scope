@@ -1,5 +1,6 @@
 //! Messages between the page and the program that serves it.
 
+pub mod intake;
 pub mod local;
 pub mod verdict;
 

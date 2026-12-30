@@ -3,8 +3,10 @@
 mod around;
 mod certainty;
 mod chat;
+mod confine;
 mod gguf;
 mod guard;
+mod intake;
 mod lens;
 mod lesson;
 mod llama;
@@ -35,6 +37,7 @@ use llama::Llama;
 use ollama::Ollama;
 use server::Server;
 use shelf::Shelf;
+use synapse_protocol::intake::{Grade, Intake};
 use synapse_protocol::local::{Held, Origin, Update, Verdict};
 
 #[derive(Parser)]
@@ -114,6 +117,26 @@ enum Task {
         no_weights: bool,
         #[arg(long)]
         json: bool,
+    },
+    /// Look at files of weights before anything opens them: whether the list in each adds up, and
+    /// whether something is hidden around it. Reads none of the weights. Works on a published model
+    /// before it is downloaded. Fails if one should not be opened.
+    Inspect {
+        /// Models, or paths of .gguf files.
+        #[arg(required = true)]
+        models: Vec<String>,
+        /// Look at what the library publishes, and open no file of Ollama's.
+        #[arg(long)]
+        published: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(hide = true)]
+    InspectInside {
+        file: PathBuf,
+        /// Also try to break out, into this folder, and say how that went. For the tests.
+        #[arg(long)]
+        attempt: Option<PathBuf>,
     },
     /// Compare a model with a release that people know. Reads the file that Ollama runs to its end
     /// for its checksum, and then a sample of the weights.
@@ -203,6 +226,12 @@ fn told(model: &str, origin: &Origin) {
         "{model}: {:?}, compared with {}",
         origin.finding, origin.against
     );
+    if let Some(intake) = &origin.intake {
+        println!("  the file itself: {}", intake.grade);
+        for remark in &intake.remarks {
+            println!("    {}", remark.what);
+        }
+    }
     for (what, held) in [
         ("this model", &origin.file),
         ("the other", &origin.reference),
@@ -259,10 +288,75 @@ fn told(model: &str, origin: &Origin) {
     }
 }
 
+/// Text from a file was made safe to print when it was read.
+fn looked_at(model: &str, intake: &Intake) {
+    println!("{model}: {}", intake.grade);
+    println!("  {}", intake.headline());
+    for remark in &intake.remarks {
+        println!("  {}: {}", remark.grade, remark.what);
+    }
+    println!(
+        "  {} blocks and {} settings in {} bytes. It calls itself {}, built like {}.",
+        intake.blocks,
+        intake.settings,
+        intake.size,
+        intake.title.as_deref().unwrap_or("nothing"),
+        intake.design.as_deref().unwrap_or("nothing it names")
+    );
+    if !intake.confined {
+        println!("  It was read without a process of its own.");
+    }
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Some(Task::InspectInside { file, attempt }) = args.task {
+        intake::inside(&file)?;
+        if let Some(folder) = attempt {
+            println!(
+                "\nwrote: {}",
+                std::fs::write(folder.join("out"), "x").is_ok()
+            );
+            println!(
+                "changed: {}",
+                File::options().write(true).open(&file).is_ok()
+            );
+            let started = Command::new(std::env::current_exe()?)
+                .arg("--version")
+                .status();
+            println!("started: {}", started.is_ok_and(|status| status.success()));
+            let mut room: Vec<u8> = Vec::new();
+            println!("took: {}", room.try_reserve_exact(2 << 30).is_ok());
+        }
+        return Ok(());
+    }
     let shelf = Shelf::new(&args.data);
     let ollama = Ollama::new(&args.ollama);
+    if let Some(Task::Inspect {
+        models,
+        published,
+        json,
+    }) = args.task
+    {
+        let mut stop = 0;
+        for model in models {
+            let card = match published || std::path::Path::new(&model).is_file() {
+                true => None,
+                false => ollama.card(&model).ok(),
+            };
+            let intake = shelf::inspect(&model, card.as_ref())?;
+            stop += usize::from(intake.grade == Grade::DoNotOpen);
+            match json {
+                true => {
+                    let line = serde_json::json!({ "model": model, "intake": intake });
+                    println!("{line}");
+                }
+                false => looked_at(&model, &intake),
+            }
+        }
+        ensure!(stop == 0, "{stop} should not be opened");
+        return Ok(());
+    }
     if let Some(Task::Check { models }) = args.task {
         for model in models {
             check(&shelf, &ollama, &model)?;

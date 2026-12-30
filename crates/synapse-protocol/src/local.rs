@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use synapse_core::{Area, FrameRole};
 
 use crate::PacketError;
+pub use crate::intake::{Grade, Intake, Remark};
 pub use crate::verdict::{Acts, Behaviour, Verdict};
 
 /// What one dot stands for.
@@ -398,6 +399,9 @@ pub struct Origin {
     /// compared.
     #[serde(default)]
     pub around: Option<Vec<Difference>>,
+    /// Whether the file of this model is well formed. `None` if it was not read here.
+    #[serde(default)]
+    pub intake: Option<Intake>,
     /// How to repeat it. `None` if no sample was taken.
     #[serde(default)]
     pub run: Option<Run>,

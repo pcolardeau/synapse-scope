@@ -5,7 +5,7 @@ use std::sync::Arc;
 use leptos::prelude::*;
 use synapse_brain::text::percent;
 use synapse_protocol::local::{
-    Alone, Anatomy, Behaviour, Difference, Finding, Held, ModelInfo, Origin, Source, Verdict,
+    Alone, Anatomy, Behaviour, Difference, Finding, Grade, Held, ModelInfo, Origin, Source, Verdict,
 };
 
 use crate::client::Scope;
@@ -42,6 +42,9 @@ fn headline(origin: &Origin) -> String {
 }
 
 fn finding(origin: &Origin) -> String {
+    if (origin.intake.as_ref()).is_some_and(|i| i.grade == Grade::DoNotOpen) {
+        return "Its weights were not compared, because the file is not safe to open.".into();
+    }
     let (name, shared) = (&origin.against, origin.shared);
     match origin.finding {
         Finding::Exact => format!(
@@ -76,6 +79,19 @@ fn finding(origin: &Origin) -> String {
 /// What must be read before anything else, if there is something.
 fn warnings(origin: &Origin) -> Vec<String> {
     let mut lines = Vec::new();
+    if let Some(intake) = origin
+        .intake
+        .as_ref()
+        .filter(|i| i.grade != Grade::WellFormed)
+    {
+        lines.push(intake.headline().into());
+        lines.extend(
+            intake
+                .remarks
+                .iter()
+                .map(|r| format!("In the file: {}.", r.what)),
+        );
+    }
     if origin.file.as_ref().is_some_and(Held::is_not_what_it_says) {
         lines.push("The file that Ollama runs is not what its name says. Ollama names each file after the checksum of its contents, and these contents have another one. The file was damaged or changed after it was put there.".into());
     }
@@ -105,6 +121,9 @@ fn read(origin: &Origin) -> Vec<String> {
         if let (true, Some(listed)) = (file.is_not_what_it_says(), &file.listed) {
             lines.push(format!("Its name says {listed}."));
         }
+    }
+    if (origin.intake.as_ref()).is_some_and(|i| i.grade == Grade::WellFormed) {
+        lines.push("The file is well formed: its list of weights adds up, and nothing is hidden around it.".into());
     }
     match &origin.around {
         Some(all) if all.is_empty() => lines.push(
@@ -308,6 +327,7 @@ fn layers(origin: &Origin) -> Option<impl IntoView + use<>> {
 
 /// The two signals beside each other. They are never added up into one.
 fn signals(
+    file: Option<Grade>,
     weights: Option<Verdict>,
     around: Verdict,
     acts: Option<&Behaviour>,
@@ -324,6 +344,7 @@ fn signals(
     let told = acts.map(|acts| view! { <p id="beside">{acts.beside(weights)}</p> });
     view! {
         <dl id="signals">
+            {row("The file itself", file.map_or("not checked".into(), |grade| grade.to_string()))}
             {row("Its weights", weights.to_string())}
             {row("What Ollama adds to them", around.to_string())}
             {row("How it acts", acts.map_or("not checked".into(), |acts| acts.acts.to_string()))}
@@ -392,7 +413,9 @@ pub fn Altered(scope: Scope, anatomy: Arc<Anatomy>) -> impl IntoView {
         let around = origin
             .as_ref()
             .map_or(Verdict::NotChecked, Origin::surroundings);
+        let file = origin.as_ref().and_then(|o| Some(o.intake.as_ref()?.grade));
         Some(signals(
+            file,
             origin.as_ref().map(Origin::weights),
             around,
             acts.as_ref(),

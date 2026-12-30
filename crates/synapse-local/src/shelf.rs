@@ -9,12 +9,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use synapse_core::Area;
+use synapse_protocol::intake::{Grade, Intake};
 use synapse_protocol::local::{Finding, Held, Origin, Source};
 
 use crate::around::{self, Layout, Packed, listed_settings, messages};
 use crate::chat::Style;
 use crate::gguf::{Place, Weights};
 use crate::guard::Guard;
+use crate::intake;
 use crate::llama::{Llama, RELEASE};
 use crate::ollama::{ADAPTER, Card, PICTURES, agent};
 use crate::origin;
@@ -204,6 +206,22 @@ impl Shelf {
         };
 
         let same = suspect.checksum() == reference.checksum();
+        // Before any of it is used. A file that is stopped here is not read any further.
+        let intake = match &place {
+            Some(file) => Some(intake::file(file)?),
+            None => None,
+        };
+        if let Some(intake) = intake.as_ref().filter(|i| i.grade == Grade::DoNotOpen) {
+            return Ok(Origin {
+                against: name.into(),
+                finding: Finding::Unrelated,
+                file: Some(suspect),
+                reference: Some(reference),
+                around,
+                intake: Some(intake.clone()),
+                ..Origin::default()
+            });
+        }
         let mut origin = if same {
             Origin {
                 against: name.into(),
@@ -244,6 +262,7 @@ impl Shelf {
         origin.file = Some(suspect);
         origin.reference = Some(reference);
         origin.around = around;
+        origin.intake = intake;
         Ok(origin)
     }
 
@@ -298,6 +317,21 @@ impl Published {
 pub fn is_file(name: &str) -> bool {
     let ending = Path::new(name).extension();
     ending.is_some_and(|e| e.eq_ignore_ascii_case("gguf")) && Path::new(name).is_file()
+}
+
+/// Looks at a file of weights without opening it for real: one here, one that Ollama has, or one in a
+/// library that was not downloaded yet.
+pub fn inspect(model: &str, card: Option<&Card>) -> Result<Intake> {
+    if Path::new(model).is_file() {
+        return intake::file(Path::new(model));
+    }
+    if let Some(card) = card
+        && File::open(&card.path).is_ok()
+    {
+        return intake::file(&card.path);
+    }
+    let file = card.map_or_else(|| latest_weights(model), |card| Ok(card.file.clone()))?;
+    intake::library(&Place::there(&Published::find(model)?.weights(&file))?)
 }
 
 /// Weights in a library, read over the network a part at a time.
