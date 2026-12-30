@@ -6,8 +6,8 @@ use synapse_brain::{Layout, Shape};
 use synapse_core::frame::decode_strength;
 use synapse_core::{Area, FrameRole};
 use synapse_protocol::local::{
-    Again, Anatomy, Ask, Certainty, Compare, GuardAsk, GuardInfo, LOOKS, Lens, ModelInfo, Moment,
-    Origin, Readiness, Swap, Swapped, Through, Update,
+    Again, Anatomy, Ask, Behaviour, Certainty, Compare, GuardAsk, GuardInfo, LOOKS, Lens,
+    ModelInfo, Moment, Origin, Readiness, Swap, Swapped, Through, Update,
 };
 
 /// A question asked without, and then with, the maker's packed instructions: how strongly each
@@ -27,6 +27,7 @@ pub enum Request {
     Setup(String),
     Ask(Ask),
     Compare(Compare),
+    Behave(Compare),
     Guard(GuardAsk),
     Rethink(Again),
     Swap(Swapped),
@@ -44,6 +45,7 @@ enum Doing {
     SettingUp,
     Answering,
     Comparing,
+    Behaving,
     Guarding,
     Rethinking,
     Swapping,
@@ -119,6 +121,8 @@ pub struct Viewer {
     pub draft: String,
     /// The latest comparison, or why there is none.
     origin: Option<Result<Origin, String>>,
+    /// And how it acts beside another.
+    behaviour: Option<Result<Behaviour, String>>,
     /// How well the refusal probe works, once one has been learned.
     guard: Option<GuardInfo>,
     /// The answer forming layer by layer, for one word.
@@ -158,6 +162,7 @@ impl Viewer {
             unit: None,
             draft: String::new(),
             origin: None,
+            behaviour: None,
             guard: None,
             guard_source: None,
             certainty: None,
@@ -292,6 +297,26 @@ impl Viewer {
         self.origin = None;
         self.progress = Some(0.0);
         vec![Request::Compare(Compare { model, against })]
+    }
+
+    /// Asks this model and another installed one the same questions.
+    pub fn behave(&mut self, against: String) -> Vec<Request> {
+        let Some(model) = self.chosen.clone().filter(|_| self.can_ask()) else {
+            return Vec::new();
+        };
+        self.doing = Doing::Behaving;
+        self.behaviour = None;
+        self.progress = Some(0.0);
+        let against = Some(against);
+        vec![Request::Behave(Compare { model, against })]
+    }
+
+    pub fn behaving(&self) -> bool {
+        self.doing == Doing::Behaving
+    }
+
+    pub fn behaviour(&self) -> Option<&Result<Behaviour, String>> {
+        self.behaviour.as_ref()
     }
 
     pub fn comparing(&self) -> bool {
@@ -503,6 +528,14 @@ impl Viewer {
             Update::Failed(reason) if self.comparing() => {
                 self.end("The comparison did not work.".into());
                 self.origin = Some(Err(reason));
+            }
+            Update::Behaviour(found) => {
+                self.end("Asked both. The result is on the page Altered.".into());
+                self.behaviour = Some(Ok(*found));
+            }
+            Update::Failed(reason) if self.behaving() => {
+                self.end("Asking them did not work.".into());
+                self.behaviour = Some(Err(reason));
             }
             Update::Failed(reason) => self.end(format!("That did not work: {reason}.")),
         }
@@ -978,6 +1011,17 @@ mod tests {
         assert!(viewer.origin().is_none());
         viewer.hear(Update::Failed("offline".into()));
         assert_eq!(viewer.origin(), Some(&Err("offline".into())));
+        assert!(viewer.can_ask());
+    }
+
+    #[test]
+    fn two_models_are_asked_one_thing_at_a_time() {
+        let mut viewer = opened();
+        let asked = viewer.behave("a".into());
+        assert!(matches!(&asked[..], [Request::Behave(c)] if c.against.as_deref() == Some("a")));
+        assert!(viewer.behaving() && viewer.compare(None).is_empty());
+        viewer.hear(Update::Failed("offline".into()));
+        assert_eq!(viewer.behaviour(), Some(&Err("offline".into())));
         assert!(viewer.can_ask());
     }
 

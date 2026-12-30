@@ -1,6 +1,7 @@
 //! Messages between the page and the program that serves it.
 
 pub mod local;
+pub mod verdict;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PacketError {

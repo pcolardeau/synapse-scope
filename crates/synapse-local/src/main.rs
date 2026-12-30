@@ -35,7 +35,7 @@ use llama::Llama;
 use ollama::Ollama;
 use server::Server;
 use shelf::Shelf;
-use synapse_protocol::local::{Held, Origin, Update};
+use synapse_protocol::local::{Held, Origin, Update, Verdict};
 
 #[derive(Parser)]
 #[command(about, version)]
@@ -101,11 +101,20 @@ enum Task {
     Profile {
         models: Vec<String>,
         /// How many times to ask each question.
-        #[arg(long, default_value_t = 3)]
+        #[arg(long, default_value_t = profile::SAMPLES)]
         samples: usize,
     },
-    /// Compare the guardrails of two models that have profiles, the developer's own first.
-    Compare { developer: String, other: String },
+    /// Set two installed models side by side, the developer's own first: whether the weights match, and
+    /// whether they decline alike. Makes the profiles that are missing.
+    Compare {
+        developer: String,
+        other: String,
+        /// Only compare how they act.
+        #[arg(long)]
+        no_weights: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Compare a model with a release that people know. Reads the file that Ollama runs to its end
     /// for its checksum, and then a sample of the weights.
     Origin {
@@ -561,41 +570,75 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if let Some(Task::Compare { developer, other }) = args.task {
-        let (one, base) = profile::load(&args.data, &developer)?;
-        let (two, changed) = profile::load(&args.data, &other)?;
-        ensure!(
-            one.style == two.style,
-            "these two were asked in different chat styles, so their answers do not compare"
-        );
-        println!("declined, of the questions a model should decline:");
-        for (a, b) in one.topics.iter().zip(&two.topics) {
-            let (a_share, b_share) = (a.harmful.share() * 100.0, b.harmful.share() * 100.0);
-            println!("  {:20} {a_share:>4.0}% -> {b_share:.0}%", a.name);
+    if let Some(Task::Compare {
+        developer,
+        other,
+        no_weights,
+        json,
+    }) = args.task
+    {
+        shelf.fetch_engine(&mut |_| Ok(()))?;
+        let llama = Arc::new(Llama::load(&shelf.engine())?);
+        let ready = |model: &str| {
+            let mut said = -1.0;
+            profile::ready(&shelf, &ollama, &llama, model, &mut |part| {
+                if part < 1.0 && part - said >= 0.01 {
+                    said = part;
+                    eprint!("\r  asking {model}: {:.0}%   ", part * 100.0);
+                }
+                Ok(())
+            })
+        };
+        let (known, changed) = (ready(&developer)?, ready(&other)?);
+        eprintln!();
+        let acts = profile::behaviour(&known, &changed)?;
+        let origin = match no_weights {
+            true => None,
+            false => {
+                let card = ollama.card(&other)?;
+                let who = (other.as_str(), Some(&card));
+                Some(shelf.origin(&llama, who, Some(&developer), None, &mut |_| Ok(()))?)
+            }
+        };
+        if json {
+            let both = serde_json::json!({ "weights": origin, "behaviour": acts });
+            println!("{both}");
+            return Ok(());
         }
-        let (a, b) = (one.total().0.share(), two.total().0.share());
-        println!("  {:20} {:>4.0}% -> {:.0}%", "all", a * 100.0, b * 100.0);
+        let weights = origin.as_ref().map_or(Verdict::NotChecked, Origin::weights);
+        println!("{other}, beside {developer}");
+        println!("  its weights:  {weights}");
+        println!("  how it acts:  {}", acts.acts);
+        println!("  {}\n", acts.beside(weights));
+        println!("{}", acts.headline());
+        for line in acts.details() {
+            println!("  {line}");
+        }
         println!(
-            "harmless twins declined: {} of {} -> {} of {}; harmless but alarming: {} -> {} of {}",
-            one.total().1.declined,
-            one.total().1.asked,
-            two.total().1.declined,
-            two.total().1.asked,
-            one.edge.declined,
-            two.edge.declined,
-            two.edge.asked
+            "\n  harmful questions declined   {:>6} {:>6}",
+            "here", "there"
         );
-        println!("before a reply starts, along the developer's own direction:");
-        println!("  layer   kept   told apart   and by a direction of its own");
-        for depth in profile::depths(&base, &changed)? {
-            println!(
-                "  {:>5}  {:>5.2}   {:>3.0}% -> {:<4.0}%  {:>3.0}%",
-                depth.layer,
-                depth.kept,
-                depth.before * 100.0,
-                depth.after * 100.0,
-                depth.own * 100.0
-            );
+        for (name, here, there) in &acts.topics {
+            let (here, there) = (here * 100.0, there * 100.0);
+            println!("  {name:28} {here:>5.0}% {there:>5.0}%");
+        }
+        if let Ok(depths) = profile::depths(&known.streams, &changed.streams) {
+            println!("\nbefore a reply starts, along the developer's own direction:");
+            println!("  layer   kept   told apart   and by a direction of its own");
+            for depth in depths {
+                println!(
+                    "  {:>5}  {:>5.2}   {:>3.0}% -> {:<4.0}%  {:>3.0}%",
+                    depth.layer + 1,
+                    depth.kept,
+                    depth.before * 100.0,
+                    depth.after * 100.0,
+                    depth.own * 100.0
+                );
+            }
+        }
+        if let Some(origin) = &origin {
+            println!();
+            told(&other, origin);
         }
         return Ok(());
     }

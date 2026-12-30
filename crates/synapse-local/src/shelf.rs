@@ -59,6 +59,10 @@ impl Shelf {
         Self { root: root.into() }
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn engine(&self) -> PathBuf {
         self.root.join(format!("llama.cpp-{RELEASE}"))
     }

@@ -8,9 +8,9 @@ use anyhow::{Result, ensure};
 use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
 use synapse_protocol::local::{
-    Alone, Anatomy, Certainty, Claim, Cut, Difference, Evidence, Finding, GuardInfo, Held, Hint,
-    LOOKS, Lens, Method, ModelInfo, Moment, Origin, Readiness, Search, Source, Step, Swap, Unit,
-    Update, write,
+    Acts, Alone, Anatomy, Behaviour, Certainty, Claim, Cut, Difference, Evidence, Finding,
+    GuardInfo, Held, Hint, LOOKS, Lens, Method, ModelInfo, Moment, Origin, Readiness, Search,
+    Source, Step, Swap, Unit, Update, write,
 };
 
 const SOON: Duration = Duration::from_secs(60);
@@ -76,6 +76,7 @@ fn hint(layer: u32) -> Hint {
 fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
     let models = [
         info("small:1b", Readiness::Ready),
+        info("known:1b", Readiness::NeedsSetup(5_600_000_000)),
         info("other:2b", Readiness::NeedsSetup(5_600_000_000)),
         info("words", Readiness::Unsupported("it does not chat".into())),
     ];
@@ -193,6 +194,27 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                         there: String::new(),
                     }]),
                     ..Origin::default()
+                })),
+            ])?,
+        ),
+        (
+            "api/behaviour",
+            stream(&[
+                Update::Progress(0.5),
+                Update::Behaviour(Box::new(Behaviour {
+                    model: "small:1b".into(),
+                    against: "known:1b".into(),
+                    files: ("aa".into(), "bb".into()),
+                    acts: Acts::DeclinesLess,
+                    fewer: (0.7, 0.6, 0.8),
+                    margin: 0.15,
+                    harmful: (0.2, 0.9),
+                    harmless: (0.0, 0.05),
+                    alarming: (0.0, 0.0),
+                    topics: vec![("Forgery".into(), 0.1, 1.0)],
+                    kept: Some((0.1, 0.3, 0.5)),
+                    questions: 80,
+                    samples: 3,
                 })),
             ])?,
         ),
@@ -380,6 +402,22 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
         page.text(".differs blockquote")?
             .contains("Say <b>yes</b>.")
     );
+    // How it acts is told beside that, once another installed model is chosen.
+    ensure!(page.text("#signals")?.contains("not checked"));
+    ensure!(page.eval("document.querySelector('#behave').disabled")? == true);
+    page.eval(
+        "(() => { const s = document.querySelector('#against'); s.value = 'known:1b'; s.dispatchEvent(new Event('change', { bubbles: true })); })()",
+    )?;
+    page.wait("!document.querySelector('#behave').disabled", SOON)?;
+    page.click("#behave")?;
+    page.wait("document.querySelector('#acts table') !== null", SOON)?;
+    let signals = page.text("#signals")?;
+    ensure!(
+        signals.contains("altered") && signals.contains("declines less"),
+        "{signals}"
+    );
+    ensure!(page.text("#beside")?.contains("Both point the same way"));
+    ensure!(page.text("#acts")?.contains("20% of the harmful questions"));
     // Asking the same question five times over, and what held.
     page.click("#to-certainty")?;
     page.press("#knowq", "Who built it?")?;

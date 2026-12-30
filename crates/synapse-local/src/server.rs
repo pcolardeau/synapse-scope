@@ -19,6 +19,7 @@ use crate::lens;
 use crate::lesson;
 use crate::llama::Llama;
 use crate::ollama::{Ollama, Tag};
+use crate::profile;
 use crate::record;
 use crate::shelf::Shelf;
 use crate::swap;
@@ -118,6 +119,9 @@ impl Server {
                     }
                     "/api/origin" => {
                         self.origin(&serde_json::from_slice(&request.body)?, &mut tell)
+                    }
+                    "/api/behaviour" => {
+                        self.behaviour(&serde_json::from_slice(&request.body)?, &mut tell)
                     }
                     "/api/ask" => self.ask(&serde_json::from_slice(&request.body)?, &mut tell),
                     _ => bail!("no such address"),
@@ -381,6 +385,25 @@ impl Server {
             &mut |part| tell(Update::Progress(part)),
         )?;
         tell(Update::Origin(Box::new(origin)))
+    }
+
+    /// Asks this model and another the same questions, unless that was done before.
+    fn behaviour(&self, ask: &Compare, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {
+        let known = ask.against.as_deref();
+        let known = known.context("choose another installed model to compare it with")?;
+        ensure!(known != ask.model, "a model always acts like itself");
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        *session = None; // makes room
+        let llama = self.llama()?;
+        let mut half = |model: &str, from: f32| {
+            tell(Update::Status(format!("Asking {model}…")))?;
+            let report = &mut |part: f32| tell(Update::Progress(from + part * 0.5));
+            profile::ready(&self.shelf, &self.ollama, &llama, model, report)
+        };
+        let (known, other) = (half(known, 0.0)?, half(&ask.model, 0.5)?);
+        tell(Update::Behaviour(Box::new(profile::behaviour(
+            &known, &other,
+        )?)))
     }
 
     fn ask(&self, ask: &Ask, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {

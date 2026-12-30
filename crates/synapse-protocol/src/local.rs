@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use synapse_core::{Area, FrameRole};
 
 use crate::PacketError;
+pub use crate::verdict::{Acts, Behaviour, Verdict};
 
 /// What one dot stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,6 +461,8 @@ pub enum Update {
         cut: bool,
     },
     Origin(Box<Origin>),
+    /// How it acts beside another model.
+    Behaviour(Box<Behaviour>),
     /// What each layer would have said for one word.
     Lens(Lens),
     /// The same question, with one detail swapped.

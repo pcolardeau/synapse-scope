@@ -33,8 +33,16 @@
 /* Alterations */
 #altered .play { margin-top: 12px; }
 #altered h3 { margin-top: 20px; }
-#origin { display: grid; gap: 8px; margin-top: 14px; }
-#origin:empty { display: none; }
+#origin, #acts { display: grid; gap: 8px; margin-top: 10px; }
+#origin:empty, #acts:empty { display: none; }
+#signals { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin: 16px 0 10px; }
+#signals div { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--up); }
+#signals dd { margin: 2px 0 0; font-size: 19px; font-weight: 500; }
+#beside { max-width: 68ch; }
+#acts table { border-collapse: collapse; max-width: 560px; }
+#acts th { text-align: left; font-weight: 400; }
+#acts td, #acts thead th:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+#acts th, #acts td { padding: 5px 0; border-bottom: 1px solid var(--line); }
 .found { font-weight: 500; }
 .warning { border-left: 3px solid currentColor; padding-left: 12px; }
 .sums { overflow-wrap: anywhere; }
