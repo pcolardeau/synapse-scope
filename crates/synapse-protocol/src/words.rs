@@ -41,10 +41,10 @@ pub fn finding(origin: &Origin) -> String {
     let (name, shared) = (&origin.against, origin.shared);
     match origin.finding {
         Finding::Exact => format!(
-            "These weights are the same as those published as {name} today, byte for byte. The whole file was read to check."
+            "These weights are the same as those published as {name}, byte for byte. The whole file was read to check."
         ),
         Finding::Listed => format!(
-            "The checksum given for these weights is the one published as {name} today, but the file itself was not checked."
+            "The checksum given for these weights is the one published as {name}, but the file itself was not checked."
         ),
         Finding::AnotherFile => format!(
             "This is not the file that was listed as {name}. It can be another version, another way of storing the same weights, or an altered copy. Telling them apart takes the published weights."
