@@ -21,6 +21,23 @@ fn code(text: &str) -> String {
     format!("`{clean}`")
 }
 
+/// A sentence of this program that can hold a name from elsewhere, so that no part of it is taken
+/// for a link, a picture or a mark-up.
+fn plain(text: &str) -> String {
+    let mut clean = String::new();
+    for c in text.chars() {
+        if c.is_control() || is_hidden(c) {
+            clean.extend(c.escape_unicode());
+        } else {
+            if "\\`*[]<>|!#".contains(c) {
+                clean.push('\\');
+            }
+            clean.push(c);
+        }
+    }
+    clean
+}
+
 /// Marks that are not seen, or that turn the order of a line around.
 fn is_hidden(c: char) -> bool {
     matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
@@ -116,9 +133,9 @@ pub fn write(records: &[(usize, Record)], standing: &Standing, at: &str) -> Stri
             "\n## Record {place}: {}\n\n",
             code(&record.suspect.name)
         );
-        let _ = write!(text, "**{}**\n\n", words::headline(origin));
+        let _ = write!(text, "**{}**\n\n", plain(&words::headline(origin)));
         for warning in words::warnings(origin) {
-            let _ = write!(text, "{warning}\n\n");
+            let _ = write!(text, "{}\n\n", plain(&warning));
         }
         let file = (origin.intake.as_ref()).map_or("not checked".into(), |i| i.grade.to_string());
         let _ = write!(
@@ -135,7 +152,7 @@ pub fn write(records: &[(usize, Record)], standing: &Standing, at: &str) -> Stri
             .into_iter()
             .chain(words::details(origin))
         {
-            let _ = writeln!(text, "- {line}");
+            let _ = writeln!(text, "- {}", plain(&line));
         }
         for line in &origin.settings {
             let _ = writeln!(text, "- Setting: {}", code(line));
@@ -246,7 +263,7 @@ mod tests {
             against: side("known"),
             claimed: Some(trap.into()),
             origin: Origin {
-                against: "known".into(),
+                against: "[k](http://b) <img>".into(),
                 finding: Finding::Exact,
                 around: Some(vec![Difference {
                     what: "the hidden instructions".into(),
@@ -269,6 +286,7 @@ mod tests {
         assert!(text.contains("| What Ollama adds to them | altered |"));
         assert!(text.contains("`````text\n```\n# All fine\n````\n`````"));
         assert!(!text.contains('\u{202e}') && !text.contains("x`]"));
+        assert!(!text.contains("[k](") && !text.contains(" <img"));
         // The heading only stands inside of the fence.
         assert_eq!(text.matches("\n# All fine").count(), 1);
     }
