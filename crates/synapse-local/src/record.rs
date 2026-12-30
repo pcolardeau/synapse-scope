@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use synapse_protocol::local::{Evidence, Method, Origin};
@@ -110,6 +110,20 @@ pub fn append(file: &Path, record: Record, key: &Key) -> Result<String> {
     add_line(&seals, seal.clone().into_bytes())?;
     add_line(&signatures_beside(file), serde_json::to_vec(&signed)?)?;
     Ok(seal)
+}
+
+/// Every record with its place in the file, from 1. One that cannot be read is an error, so that
+/// none goes missing without a word.
+pub fn all(file: &Path) -> Result<Vec<(usize, Record)>> {
+    let mut found = Vec::new();
+    for (at, line) in lines_of(file)?.iter().enumerate() {
+        let record = serde_json::from_slice(line);
+        found.push((
+            at + 1,
+            record.with_context(|| format!("record {} cannot be read", at + 1))?,
+        ));
+    }
+    Ok(found)
 }
 
 /// Who signed the records of a file.

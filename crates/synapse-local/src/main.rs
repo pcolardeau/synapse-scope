@@ -11,11 +11,13 @@ mod lens;
 mod lesson;
 mod llama;
 mod ollama;
+mod oms;
 mod origin;
 mod profile;
 mod record;
 mod removal;
 mod replay;
+mod report;
 mod scan;
 mod server;
 mod shelf;
@@ -37,6 +39,7 @@ use chat::Session;
 use llama::Llama;
 use ollama::Ollama;
 use server::Server;
+use sha2::{Digest, Sha256};
 use shelf::Shelf;
 use synapse_protocol::intake::{Grade, Intake};
 use synapse_protocol::local::{Checked, Held, Origin, Outcome, Update, Verdict};
@@ -160,6 +163,9 @@ enum Task {
         /// Print the scan as JSON.
         #[arg(long)]
         json: bool,
+        /// Write the models and what was found to this file, as a CycloneDX inventory.
+        #[arg(long)]
+        inventory: Option<PathBuf>,
         /// Add each comparison to a sealed record at this path.
         #[arg(long)]
         record: Option<PathBuf>,
@@ -194,6 +200,35 @@ enum Task {
         /// What the people who published it say it is. Kept as their word, not as a finding.
         #[arg(long)]
         claimed: Option<String>,
+    },
+    /// Write a report of a sealed record in Markdown, for people who were not there.
+    Report {
+        record: PathBuf,
+        /// Only the records at these places, from 1.
+        #[arg(long)]
+        only: Vec<usize>,
+        /// Write it to this file.
+        #[arg(long)]
+        to: Option<PathBuf>,
+    },
+    /// Check a file or a folder against its signature in the OpenSSF Model Signing format. Ends with
+    /// 0 if the key signed these files, 3 if not, and 4 if who signed them was not settled.
+    Signature {
+        model: PathBuf,
+        /// Without it, `model.sig` in the folder.
+        #[arg(long)]
+        signature: Option<PathBuf>,
+        /// The public key of whoever should have signed, as PEM.
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// Leave out this path of the folder.
+        #[arg(long)]
+        ignore: Vec<String>,
+        /// Allow files that the signature does not list.
+        #[arg(long)]
+        allow_unlisted: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Walk the seals and signatures of a record and say whether they hold. Fails if they do not.
     Sealed {
@@ -460,6 +495,7 @@ fn main() -> Result<()> {
         since,
         every,
         json,
+        inventory,
         record,
     }) = args.task
     {
@@ -504,6 +540,9 @@ fn main() -> Result<()> {
                     Ok(())
                 },
             )?;
+            if let Some(file) = &inventory {
+                std::fs::write(file, serde_json::to_vec_pretty(&report::inventory(&done))?)?;
+            }
             let outcome = done.outcome();
             if json {
                 println!("{}", serde_json::to_string(&done)?);
@@ -928,6 +967,68 @@ fn main() -> Result<()> {
             println!("{name:48} {kind:24} x{count}");
         }
         return Ok(());
+    }
+    if let Some(Task::Report { record, only, to }) = args.task {
+        ensure!(
+            record.is_file(),
+            "there is no record at {}",
+            record.display()
+        );
+        let mut records = record::all(&record)?;
+        records.retain(|(place, _)| only.is_empty() || only.contains(place));
+        ensure!(!records.is_empty(), "there is no such record in the file");
+        let (held, broken) = record::check(&record)?;
+        let sum = sign::hex(&Sha256::digest(std::fs::read(&record)?));
+        let standing = report::Standing {
+            // Without its folder, which can say more than its owner wants to pass on.
+            file: &record.file_name().unwrap_or_default().to_string_lossy(),
+            sum: &sum,
+            held,
+            broken,
+            signatures: &record::signatures(&record)?,
+        };
+        let text = report::write(&records, &standing, &record::now()?);
+        match to {
+            Some(file) => std::fs::write(file, text)?,
+            None => print!("{text}"),
+        }
+        return Ok(());
+    }
+    if let Some(Task::Signature {
+        model,
+        signature,
+        key,
+        ignore,
+        allow_unlisted,
+        json,
+    }) = args.task
+    {
+        let signature = signature.unwrap_or_else(|| model.join("model.sig"));
+        let key = match key {
+            Some(file) => Some(
+                std::fs::read_to_string(&file)
+                    .with_context(|| format!("no key at {}", file.display()))?,
+            ),
+            None => None,
+        };
+        let proof = oms::check(&model, &signature, key.as_deref(), &ignore, allow_unlisted)?;
+        if json {
+            println!("{}", serde_json::to_string(&proof)?);
+        } else {
+            println!("{}", proof.headline());
+            println!("  {} files are as they were listed", proof.same);
+            for (what, names) in [
+                ("changed", &proof.changed),
+                ("missing", &proof.missing),
+                ("not listed", &proof.unlisted),
+                ("left out of the check", &proof.left_out),
+            ] {
+                for name in names {
+                    println!("  {what}: {}", name.escape_debug());
+                }
+            }
+        }
+        std::process::exit(proof.outcome().code());
     }
     if let Some(Task::Sealed { record, by }) = args.task {
         ensure!(

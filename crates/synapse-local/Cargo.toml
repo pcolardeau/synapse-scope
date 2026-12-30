@@ -7,10 +7,14 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64 = "0.22"
 clap.workspace = true
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 getrandom = "0.4"
 libloading.workspace = true
+p256 = { version = "0.14", features = ["pem"] }
+p384 = { version = "0.14", features = ["pem"] }
+p521 = { version = "0.14.1", features = ["pem"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
