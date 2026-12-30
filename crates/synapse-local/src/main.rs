@@ -11,6 +11,7 @@ mod ollama;
 mod origin;
 mod profile;
 mod record;
+mod removal;
 mod replay;
 mod server;
 mod shelf;

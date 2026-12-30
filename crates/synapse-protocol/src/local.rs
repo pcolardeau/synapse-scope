@@ -248,6 +248,39 @@ impl Search {
     }
 }
 
+/// What each layer showed on its own. Taking a direction out of a layer changes both of the blocks
+/// that write into the shared stream in the same way. Looking for one direction in most layers
+/// misses that where only a few were changed, or where the direction drifts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ByLayer {
+    /// Layers of which both blocks could be compared.
+    pub tested: u32,
+    /// Those of which both blocks were changed in the same way. Counted from 0.
+    pub agree: Vec<u32>,
+    /// How alike the changes were in the closest of the others, from 0 to 1.
+    pub closest: f32,
+    /// Layers that were then read in full. None, if too few agreed.
+    pub read: Vec<Cut>,
+    /// Whether those showed that a direction was taken out.
+    pub removed: bool,
+}
+
+/// How the strongest direction of a layer's change met what the layer held along it. Pairs of
+/// numbers are for the attention's block and the feed-forward block. The direction is not kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Cut {
+    /// Counted from 0.
+    pub layer: u32,
+    /// How alike the two blocks were changed, from 0 to 1.
+    pub agree: f32,
+    /// -1 if the change is exactly the opposite of what was there.
+    pub opposite: [f32; 2],
+    /// The share of what was there that is left. Below 0 if more was taken than there was.
+    pub left: [f32; 2],
+    /// Whether this layer lost the direction.
+    pub lost: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Origin {
     /// What it was compared with.
@@ -265,6 +298,9 @@ pub struct Origin {
     /// How that search went, found or not.
     #[serde(default)]
     pub searched: Option<Search>,
+    /// What each layer showed on its own. A second look beside the finding, never part of it.
+    #[serde(default)]
+    pub by_layer: Option<ByLayer>,
     /// Blocks that only this model has, and that only the other has.
     pub extra: u32,
     pub missing: u32,

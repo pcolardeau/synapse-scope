@@ -8,8 +8,8 @@ use anyhow::{Result, ensure};
 use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
 use synapse_protocol::local::{
-    Anatomy, Certainty, Claim, Evidence, Finding, GuardInfo, LOOKS, Lens, Method, ModelInfo,
-    Moment, Origin, Readiness, Search, Step, Swap, Unit, Update, write,
+    Anatomy, ByLayer, Certainty, Claim, Cut, Evidence, Finding, GuardInfo, LOOKS, Lens, Method,
+    ModelInfo, Moment, Origin, Readiness, Search, Step, Swap, Unit, Update, write,
 };
 
 const SOON: Duration = Duration::from_secs(60);
@@ -49,6 +49,16 @@ fn info(name: &str, readiness: Readiness) -> ModelInfo {
         parameters: "8.0B".into(),
         quantization: "Q4_K_M".into(),
         readiness,
+    }
+}
+
+fn cut(layer: u32) -> Cut {
+    Cut {
+        layer,
+        agree: 0.98,
+        opposite: [-0.99, -0.99],
+        left: [0.5, 0.5],
+        lost: true,
     }
 }
 
@@ -153,6 +163,13 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                         blocks: 10,
                         stands_out: 2.4,
                         aligned: 9,
+                    }),
+                    by_layer: Some(ByLayer {
+                        tested: 3,
+                        agree: vec![0, 1, 2],
+                        closest: 0.0,
+                        read: (0..3).map(cut).collect(),
+                        removed: true,
                     }),
                 }),
             ])?,
@@ -311,6 +328,9 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
         "{origin}"
     );
     ensure!(origin.contains("2.4 times"), "{origin}");
+    // The second look at each layer is told beside it.
+    ensure!(origin.contains("In 3 of 3 layers"), "{origin}");
+    ensure!(origin.contains("About 50% of it is left"), "{origin}");
     // Asking the same question five times over, and what held.
     page.press("#knowq", "Who built it?")?;
     page.click("#askfive")?;

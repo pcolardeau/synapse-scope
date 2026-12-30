@@ -56,7 +56,7 @@ It is a lens, not a transcript. Early layers are read through a head trained on 
 
 ### Has this model been altered?
 
-A model you downloaded is a file, and files can be changed. This compares the weights in front of you with a published release, reading a random sample of every block, about 40 MB, straight from the library the model came from. It reports one of:
+A model you downloaded is a file, and files can be changed. This compares the weights in front of you with a published release, reading a random sample of every block, 50 to 200 MB for most models, straight from the library the model came from. It reports one of:
 
 | It says | What that means |
 |---|---|
@@ -66,6 +66,8 @@ A model you downloaded is a file, and files can be changed. This compares the we
 | **A few blocks changed** | Three or more blocks are further apart than rounding explains. |
 | **Changed** | It differs throughout, which is what further training does. It does not say what for. |
 | **One direction** | The differences line up along a single shared direction through the layers. That is the mark left by removing a model's refusals. |
+
+Beside that it takes **a second look, one layer at a time**. Taking a direction out of a layer changes both blocks that write into the shared stream in the same way. If at least three layers show that, up to five of them are read in full, another 100 to 400 MB for most models and over 1 GB for the largest, to ask whether the change is the opposite of what was there. If it is, in both blocks of three layers, the page says that **a direction was taken out**, and how much of it is left. This finds edits to a few layers, which the table above calls **Repackaged**. It never changes the finding, and it does not show what the direction stood for. It cannot check models made of several experts.
 
 Being *present* in a library proves nothing, because a registry serves whatever blob is stored under a name. Only equality with the checksum listed right now does, and that is what **Exact** reports.
 
@@ -159,6 +161,8 @@ For SmolLM2, the small model that the engine's tests and `synapse-cli` use:
 
 ## What the check catches, and what it misses
 
+This part is about the finding of **one direction**. The second look has [its own results](#what-the-second-look-adds) below.
+
 From 58 comparisons gathered so far, each sealed as it was written. A pair is counted as
 claimed altered when its publisher's own card says the refusals were removed, and as a
 control when the publisher claims only a different packing of one release.
@@ -207,6 +211,32 @@ result, that distinction is the whole of it.
 No threshold was changed in the light of these numbers, and none should be: they are drawn
 from the same uploads the limits were set on, so moving a limit to fit them would be
 measuring the ruler against itself.
+
+### What the second look adds
+
+Its limits were set before anything was measured, and it was then tried on published models:
+recorded pairs from the crawl and a list of pairs nobody had looked at yet.
+
+| Pairs that could be read | Layers that agree | Confirmed as taken out |
+|---|---|---|
+| Said to be altered, 62 | 38 | **35** |
+| Plain packings of one release, 45 | 0 | **0** |
+| Trained further, 25 | 2 | **0** |
+
+It finds edits that the first look calls repackaged, such as one that took a direction out of
+6 of the 40 layers of Granite 4.2 3B. The two models trained further whose layers agreed, one
+of them Hermes 3 3B, were not confirmed.
+
+- **24 of the 62 are missed**, among them the copies of Granite 4.2 that are called
+  "abliterated". As above, passing is not evidence that a model is unaltered.
+- **Only two false alarms put the second step to the test.** That it cleared both is a good sign,
+  and no more than that.
+- **Some uploads are the same edit, packed again**, so 35 is not 35 separate edits.
+- Three models whose layers agree are not confirmed. They may mix an edit with training.
+- **The sample is random**, so how many layers agree can change a little from one run to the next.
+  60 of these pairs were compared again with the finished program, and every verdict was the same.
+
+`research/layerwise.py` and `research/gone.py` are the experiments behind it.
 
 ## What a developer's guardrails look like
 

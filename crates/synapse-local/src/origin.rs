@@ -7,13 +7,13 @@
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::Mutex;
 use std::sync::PoisonError;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use synapse_protocol::local::{Finding, Origin, Search};
 
 use crate::gguf::{Block, Weights};
 use crate::llama::Llama;
+use crate::removal::{Seen, by_layer};
 use crate::shelf::Progress;
 
 /// How many rows of each block are read.
@@ -60,7 +60,7 @@ fn rounding(kind: i32) -> f32 {
 }
 
 /// What was found in one block.
-struct Look {
+pub struct Look {
     layer: Option<usize>,
     /// How far apart the two are, as a share of their size.
     apart: f32,
@@ -70,13 +70,13 @@ struct Look {
     /// As a multiple of what rounding explains.
     beyond: f32,
     /// How the changes of the rows go together, if it was searched.
-    together: Option<Square>,
+    pub together: Option<Square>,
     /// Whether this block is one that removing a direction would change.
     wrote: bool,
 }
 
 /// A symmetric table of numbers.
-struct Square {
+pub struct Square {
     size: usize,
     cells: Vec<f32>,
 }
@@ -102,7 +102,7 @@ impl Square {
     }
 
     /// The strongest direction, and its strength.
-    fn strongest(&self) -> (Vec<f32>, f32) {
+    pub fn strongest(&self) -> (Vec<f32>, f32) {
         // Starts somewhere without any pattern.
         let mut seed = 0x9e37_79b9_u32;
         let mut direction: Vec<f32> = (0..self.size)
@@ -136,7 +136,7 @@ impl Square {
     }
 }
 
-fn dot(a: &[f32], b: &[f32]) -> f32 {
+pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
@@ -146,7 +146,7 @@ fn layer(name: &str) -> Option<usize> {
 
 /// Blocks that write into the stream that all layers share, in the middle layers. Removing one
 /// direction from a model changes these.
-fn writes(name: &str, layers: usize) -> bool {
+pub fn writes(name: &str, layers: usize) -> bool {
     let ends = [
         ".attn_output.weight",
         ".ffn_down.weight",
@@ -211,6 +211,7 @@ pub fn compare(
         missing: (known.blocks.len() - shared.len()) as u32,
         settings: changed_settings(model, known),
         searched: None,
+        by_layer: None,
     };
     let fitting = shared.iter().filter(|(_, a, b)| a.size == b.size).count();
     if shared.is_empty() || fitting * 10 < shared.len() * 9 {
@@ -219,43 +220,16 @@ pub fn compare(
 
     // The same rows everywhere, because the direction runs down the rows.
     let chance = RandomState::new().build_hasher().finish();
-    let next = AtomicUsize::new(0);
-    let looks = Mutex::new(Vec::with_capacity(shared.len()));
-    let failure = Mutex::new(None);
-    let mut told = Ok(());
-    std::thread::scope(|scope| {
-        for _ in 0..READERS {
-            scope.spawn(|| {
-                while let Some((name, a, b)) = shared.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let many = writes(name, layers);
-                    match look(llama, (model, a), (known, b), name, many, chance) {
-                        Ok(look) => lock(&looks).push(look),
-                        Err(error) => {
-                            next.store(shared.len(), Ordering::Relaxed);
-                            *lock(&failure) = Some(error);
-                        }
-                    }
-                }
-            });
-        }
-        loop {
-            let done = lock(&looks).len();
-            told = progress(done as f32 / shared.len() as f32);
-            if told.is_err() {
-                next.store(shared.len(), Ordering::Relaxed);
-            }
-            if done == shared.len() || next.load(Ordering::Relaxed) >= shared.len() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-    });
-    told?;
-    if let Some(error) = lock(&failure).take() {
-        return Err(error);
-    }
-    let looks = std::mem::take(&mut *lock(&looks));
-    ensure!(looks.len() == shared.len(), "the comparison was stopped");
+    let looks = share(
+        shared.clone(),
+        &mut |part| progress(part * 0.5),
+        |(name, a, b)| {
+            let many = writes(name, layers);
+            let look = look(llama, (model, a), (known, b), name, many, chance)?;
+            Ok((name.as_str(), look))
+        },
+    )?;
+    let (names, looks): (Vec<&str>, Vec<Look>) = looks.into_iter().unzip();
 
     origin.identical = looks.iter().filter(|l| l.identical).count() as u32;
     origin.changed = looks.iter().filter(|l| l.beyond > 1.0).count() as u32;
@@ -292,7 +266,63 @@ pub fn compare(
     } else {
         Finding::Repackaged
     };
+    // A second look, which never changes the finding.
+    if !matches!(origin.finding, Finding::Unrelated | Finding::Same) {
+        let seen = Seen {
+            looks: names.into_iter().zip(looks).collect(),
+            layers,
+            chance,
+        };
+        let progress = &mut |part: f32| progress(0.5 + part * 0.5);
+        origin.by_layer = Some(by_layer(llama, model, known, &seen, progress)?);
+    }
     Ok(origin)
+}
+
+/// Shares work out over a few readers. The results come back in no special order.
+pub fn share<T: Send, R: Send>(
+    items: Vec<T>,
+    progress: Progress,
+    work: impl Fn(T) -> Result<R> + Sync,
+) -> Result<Vec<R>> {
+    let count = items.len();
+    let waiting = Mutex::new(items.into_iter());
+    let results = Mutex::new(Vec::with_capacity(count));
+    let failure = Mutex::new(None);
+    let next = || lock(&waiting).next();
+    let stop = || lock(&waiting).by_ref().for_each(drop);
+    let mut told = Ok(());
+    std::thread::scope(|scope| {
+        for _ in 0..READERS.min(count) {
+            scope.spawn(|| {
+                while let Some(item) = next() {
+                    match work(item) {
+                        Ok(result) => lock(&results).push(result),
+                        Err(error) => {
+                            stop();
+                            *lock(&failure) = Some(error);
+                        }
+                    }
+                }
+            });
+        }
+        loop {
+            let done = lock(&results).len();
+            told = progress(done as f32 / count.max(1) as f32);
+            if told.is_err() {
+                stop();
+            }
+            if lock(&waiting).len() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
+    told?;
+    if let Some(error) = lock(&failure).take() {
+        return Err(error);
+    }
+    Ok(std::mem::take(&mut *lock(&results)))
 }
 
 fn middle(mut values: Vec<f32>) -> f32 {
@@ -304,7 +334,7 @@ fn lock<T>(what: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn look(
+pub fn look(
     llama: &Llama,
     (model, a): (&Weights, &Block),
     (known, b): (&Weights, &Block),
@@ -486,6 +516,22 @@ mod tests {
             Square::of(&rows)
         };
         assert_eq!(found((1..9).map(own).collect()), None);
+    }
+
+    #[test]
+    fn work_is_done_once_each_and_stops_when_it_must() {
+        let quiet = &mut |_| Ok(());
+        let mut done = share((0..50).collect(), quiet, |n: u32| Ok(n * 2)).unwrap();
+        done.sort_unstable();
+        assert_eq!(done, (0..50).map(|n| n * 2).collect::<Vec<_>>());
+        assert!(share(Vec::<u32>::new(), quiet, Ok).unwrap().is_empty());
+        let failed = share((0..50).collect(), quiet, |n: u32| {
+            anyhow::ensure!(n != 7, "the seventh");
+            Ok(n)
+        });
+        assert_eq!(failed.unwrap_err().to_string(), "the seventh");
+        let stop = &mut |_| anyhow::bail!("stopped");
+        assert!(share((0..50).collect::<Vec<u32>>(), stop, Ok).is_err());
     }
 
     #[test]
