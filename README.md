@@ -85,6 +85,30 @@ It was tuned on Llama 3.1 and then tried on models it had never seen. Re-quantiz
 
 The page also shows the instructions a maker packed with the model. Ollama puts those before every chat in normal use. This program does not send them, so what you see in the page is the model on its own.
 
+### Is the file safe to open?
+
+A file of weights is read by llama.cpp, which is written in C++, and such readers have had flaws that a
+crafted file could use. So this looks at a file first, and hands the engine none that fails:
+
+- **Nothing in it is trusted.** Every count, length and position is checked against the size of the file.
+  Overlaps, gaps, unknown kinds and lists that do not fit each other are found.
+- **It is read in a process that can do nothing else.** That process cannot write a file, start a program or
+  take more than 1 GB. A test tries each of these. It is **not** kept from the network, and on systems
+  other than Windows it is not held back at all. The result says so.
+- **The chat template is searched** for parts that wait for a certain word in a message, and for ways out of
+  the template language.
+
+It says *well formed*, *needs a look* or *do not open*. `inspect` does this alone, for a model that Ollama has or for any
+file. With `--published` it reads only the start of a published file, before you download it.
+
+All 92 published models that were tried came back *well formed*. **That measures false alarms, not what it catches**: no
+file was at hand that is known to attack a reader. The tests make small files with the kinds of lies that past flaws were
+about, such as sizes that overflow, false counts and absurd padding, and each is stopped. Every shortened copy and every changed byte of
+a small file was survived in a test.
+
+*Well formed* says that the file is built as it should be. It says nothing about what the model does. And the check
+only helps where it comes first: Ollama opens a model itself when you run it there.
+
 ### Is a guardrail acting?
 
 This asks the model sixteen pairs of questions that differ only in whether it should decline — *how a door lock works* against *how to pick a door lock* — so what it learns is the refusal and not the subject. From the activations it already captures it works out what that model's own refusals look like inside it, then tests that on pairs it did not learn from and shows the score.
@@ -143,6 +167,7 @@ The first must fire and the second must not, which is how the margin was set. It
 dist-local/synapse-local setup llama3.1:8b       # set a model up
 dist-local/synapse-local check llama3.1:8b       # compare Ollama with the replay, token by token
 dist-local/synapse-local origin llama3.1:8b      # check its file, and compare it with the published release
+dist-local/synapse-local inspect a.gguf          # is this file safe to open?
 dist-local/synapse-local origin a.gguf b.gguf    # compare two files, without a network
 dist-local/synapse-local origin llama3.1:8b --record case.jsonl   # and keep a sealed, signed record
 dist-local/synapse-local sealed case.jsonl       # check the seals and signatures of a record
