@@ -170,8 +170,8 @@ pub enum Finding {
     FewChanged,
     /// Many are.
     Changed,
-    /// Most layers were changed along one and the same direction. That is how refusals are removed
-    /// from a model.
+    /// Most layers were changed along one and the same direction. Removing refusals does that, and
+    /// so does training towards one thing. `Alone` tells whether something was taken out.
     OneDirection,
     /// It is built differently, or has nothing in common with the other.
     #[default]
@@ -304,37 +304,58 @@ impl Search {
     }
 }
 
-/// What each layer showed on its own. Taking a direction out of a layer changes both of the blocks
-/// that write into the shared stream in the same way. Looking for one direction in most layers
-/// misses that where only a few were changed, or where the direction drifts.
+/// What the blocks that write into the shared stream showed, each on its own.
+///
+/// Taking a direction out of a block changes it by the opposite of what it held there. One block is
+/// enough to see that, so it is seen wherever it was done: in a few layers, in one kind of block, or
+/// along other directions in each.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ByLayer {
-    /// Layers of which both blocks could be compared.
-    pub tested: u32,
-    /// Those of which both blocks were changed in the same way. Counted from 0.
-    pub agree: Vec<u32>,
-    /// How alike the changes were in the closest of the others, from 0 to 1.
-    pub closest: f32,
-    /// Layers that were then read in full. None, if too few agreed.
+pub struct Alone {
+    /// Every block that could be tested, by the sample of it.
+    pub each: Vec<Hint>,
+    /// Those that a few directions explain much of the change of.
+    pub narrow: u32,
+    /// Whether there are enough of those to say that something was put in or taken out.
+    pub patched: bool,
+    /// Those that looked as if something was taken out, most of all first. These were read in full.
     pub read: Vec<Cut>,
-    /// Whether those showed that a direction was taken out.
+    /// Whether those showed that it was.
     pub removed: bool,
 }
 
-/// How the strongest direction of a layer's change met what the layer held along it. Pairs of
-/// numbers are for the attention's block and the feed-forward block. The direction is not kept.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What the sample of one block showed.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Hint {
+    /// Counted from 0.
+    pub layer: u32,
+    /// The feed-forward block, or else the attention's.
+    pub forward: bool,
+    /// How far its change was the opposite of what was there, along the direction where that is
+    /// clearest. -1 is exactly the opposite. A sample shows only a part of it.
+    pub opposite: f32,
+    /// The share of the change that lies along its few strongest directions.
+    pub few: f32,
+    pub narrow: bool,
+}
+
+/// What all of one block showed, along the direction where it is clearest. The direction is not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Cut {
     /// Counted from 0.
     pub layer: u32,
-    /// How alike the two blocks were changed, from 0 to 1.
-    pub agree: f32,
+    pub forward: bool,
     /// -1 if the change is exactly the opposite of what was there.
-    pub opposite: [f32; 2],
+    pub opposite: f32,
     /// The share of what was there that is left. Below 0 if more was taken than there was.
-    pub left: [f32; 2],
-    /// Whether this layer lost the direction.
-    pub lost: bool,
+    pub left: f32,
+    /// How many of its strongest directions were taken out.
+    pub directions: u32,
+}
+
+impl Cut {
+    pub fn lost(&self) -> bool {
+        self.directions > 0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -354,9 +375,10 @@ pub struct Origin {
     /// How that search went, found or not.
     #[serde(default)]
     pub searched: Option<Search>,
-    /// What each layer showed on its own. A second look beside the finding, never part of it.
+    /// What each block showed on its own. A second look beside the finding, never part of it. Records
+    /// from before 1.7.0 have an earlier form of it, called `by_layer`.
     #[serde(default)]
-    pub by_layer: Option<ByLayer>,
+    pub alone: Option<Alone>,
     /// Blocks that only this model has, and that only the other has.
     pub extra: u32,
     pub missing: u32,

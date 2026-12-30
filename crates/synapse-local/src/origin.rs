@@ -15,7 +15,7 @@ use synapse_protocol::local::{Finding, Origin, Run, Search};
 use crate::around::lines_apart;
 use crate::gguf::{Block, Weights};
 use crate::llama::Llama;
-use crate::removal::{Seen, by_layer};
+use crate::removal::{Met, Seen, alone, strongest};
 use crate::shelf::Progress;
 
 /// How many rows of each block are read.
@@ -73,6 +73,8 @@ pub struct Look {
     beyond: f32,
     /// How the changes of the rows go together, if it was searched.
     pub together: Option<Square>,
+    /// The strongest directions of its change, if it was searched.
+    pub met: Vec<Met>,
     /// Whether this block is one that removing a direction would change.
     wrote: bool,
 }
@@ -286,7 +288,7 @@ pub fn compare(
             chance,
         };
         let progress = &mut |part: f32| progress(0.5 + part * 0.5);
-        origin.by_layer = Some(by_layer(llama, model, known, &seen, progress)?);
+        origin.alone = Some(alone(llama, model, known, &seen, progress)?);
     }
     Ok(origin)
 }
@@ -364,6 +366,7 @@ pub fn look(
             explained: 0.0,
             beyond: f32::INFINITY,
             together: None,
+            met: Vec::new(),
             wrote: many,
         });
     }
@@ -387,6 +390,7 @@ pub fn look(
             explained: 0.0,
             beyond: 0.0,
             together: None,
+            met: Vec::new(),
             wrote: many,
         });
     }
@@ -397,6 +401,10 @@ pub fn look(
     let apart = dot(&gap, &gap).sqrt() / dot(&y, &y).sqrt().max(1e-12);
     let explained = rounding(a.kind).hypot(rounding(b.kind));
     let allowed = (explained * BEYOND).max(FULL);
+    let met = match many && count >= 32 {
+        true => strongest(&gap, &y, across as usize, 1),
+        false => Vec::new(),
+    };
     let together = (many && count >= 32).then(|| {
         // Against each row's own size, or a few large rows would hide the rest.
         let across = across as usize;
@@ -414,6 +422,7 @@ pub fn look(
         explained,
         beyond: apart / allowed,
         together,
+        met,
         wrote: many,
     })
 }

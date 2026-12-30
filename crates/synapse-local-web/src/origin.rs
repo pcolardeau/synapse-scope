@@ -4,27 +4,38 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use synapse_brain::text::percent;
-use synapse_protocol::local::{Anatomy, ByLayer, Difference, Finding, Held, Origin, Source};
+use synapse_protocol::local::{Alone, Anatomy, Difference, Finding, Held, Origin, Source};
 
 use crate::client::Scope;
 
-/// Whether the second look saw something that the finding does not say.
-fn more_than_found(origin: &Origin) -> Option<&ByLayer> {
-    let seen = origin.by_layer.as_ref()?;
-    (!seen.read.is_empty() && origin.finding != Finding::OneDirection).then_some(seen)
+/// What the second look saw that comes before the finding.
+enum More<'a> {
+    TakenOut,
+    Patched(&'a Alone),
+}
+
+fn more_than_found(origin: &Origin) -> Option<More<'_>> {
+    let seen = origin.alone.as_ref()?;
+    match (seen.removed, seen.patched) {
+        (true, _) => Some(More::TakenOut),
+        (_, true) => Some(More::Patched(seen)),
+        _ => None,
+    }
 }
 
 /// The result in one or two sentences. It says what was found, never why.
 fn headline(origin: &Origin) -> String {
     let name = &origin.against;
     match more_than_found(origin) {
-        Some(seen) if seen.removed => format!(
-            "A direction was taken out of this model. Layer by layer, its weights lost something that those of {name} still hold. That is how a model\u{2019}s refusals are removed."
+        Some(More::TakenOut) => format!(
+            "A direction was taken out of this model. Its weights lost something that those of {name} still hold. That is how a model\u{2019}s refusals are removed."
         ),
-        Some(_) if origin.finding == Finding::Repackaged => format!(
-            "Taken as a whole it differs from {name} only as much as storing the same weights in another way does, but some layers were changed in a way that rounding does not explain."
+        Some(More::Patched(seen)) => format!(
+            "This model was patched. In {} of {} blocks searched, the change from {name} runs along only a few directions. Rounding does not do that. A small add-on trained on top does, and so do some ways of removing refusals.",
+            seen.narrow,
+            seen.each.len()
         ),
-        _ => finding(origin),
+        None => finding(origin),
     }
 }
 
@@ -51,7 +62,7 @@ fn finding(origin: &Origin) -> String {
         Finding::OneDirection => {
             let (found, searched) = origin.direction.unwrap_or_default();
             format!(
-                "The weights were changed from those of {name} along one and the same direction, in {found} of the {searched} blocks searched. That is how a model\u{2019}s refusals are removed."
+                "The weights were changed from those of {name} along one and the same direction, in {found} of the {searched} blocks searched. Removing refusals does that, but so does training towards one thing."
             )
         }
         Finding::Unrelated => format!(
@@ -134,32 +145,31 @@ fn differences(origin: &Origin) -> impl IntoView + use<> {
     all.collect_view()
 }
 
-/// How the look at each layer on its own went, found or not.
-fn layer_by_layer(seen: &ByLayer) -> Vec<String> {
-    let (tested, agree) = (seen.tested, seen.agree.len());
+/// How the look at each block on its own went, found or not.
+fn block_by_block(seen: &Alone) -> Vec<String> {
+    let tested = seen.each.len();
     if tested < 3 {
         return vec![format!(
-            "Its layers could not be checked one by one. That takes two plain blocks of weights in at least three layers, and {tested} have them here. Models made of several experts do not."
+            "Its blocks could not be checked one by one. That takes at least three plain blocks that write into the shared stream, and {tested} are here."
         )];
     }
-    if seen.read.is_empty() {
-        return vec![format!(
-            "In {tested} layers, the two blocks that write into the shared stream were compared with each other. Taking a direction out changes both in the same way. {agree} of these layers show that, and it takes 3. Some ways of removing refusals leave no such mark."
-        )];
+    let mut lines = Vec::new();
+    let (read, lost) = (
+        seen.read.len(),
+        seen.read.iter().filter(|c| c.lost()).count(),
+    );
+    if read == 0 {
+        lines.push(format!(
+            "{tested} blocks that write into the shared stream were checked one by one. Taking a direction out changes a block by the opposite of what it held. Too few of them hint at that to read any in full. Some ways of removing refusals leave no such mark."
+        ));
+    } else {
+        lines.push(format!(
+            "{tested} blocks that write into the shared stream were checked one by one. The {read} that hinted most at something being taken out were read in full, and in {lost} of them the change is the opposite of what was there. It takes 3."
+        ));
     }
-    // People count layers from 1.
-    let which: Vec<String> = seen.agree.iter().map(|l| (l + 1).to_string()).collect();
-    let which = match agree {
-        ..=8 => format!(" (layers {})", which.join(", ")),
-        _ => String::new(),
-    };
-    let (read, lost) = (seen.read.len(), seen.read.iter().filter(|c| c.lost).count());
-    let mut lines = vec![format!(
-        "In {agree} of {tested} layers{which}, both blocks that write into the shared stream were changed in the same way. {read} of those layers were then read in full, and in {lost} of them the change is the opposite of what was there."
-    )];
     if seen.removed {
-        let left = seen.read.iter().filter(|c| c.lost).flat_map(|c| c.left);
-        let left = left.sum::<f32>() / (2 * lost.max(1)) as f32;
+        let left = seen.read.iter().filter(|c| c.lost()).map(|c| c.left);
+        let left = left.sum::<f32>() / lost.max(1) as f32;
         let much = match left {
             ..-0.1 => format!(
                 "More was taken out than was there, which leaves about {} of it the other way round.",
@@ -171,10 +181,14 @@ fn layer_by_layer(seen: &ByLayer) -> Vec<String> {
         lines.push(format!(
             "{much} This shows that a direction was taken out, not what it stood for. Only asking the model can show that."
         ));
-    } else {
-        lines.push(
-            "That does not confirm that a direction was taken out. Further training can change both blocks in the same way too.".into(),
-        );
+    }
+    if seen.patched {
+        // People count layers from 1.
+        let narrow = seen.each.iter().filter(|h| h.narrow).map(|h| h.layer + 1);
+        let (first, last) = narrow.fold((u32::MAX, 0), |(a, b), l| (a.min(l), b.max(l)));
+        lines.push(format!(
+            "Changes along only a few directions are in layers {first} to {last}. This shows that something was put in or taken out there, not what it does."
+        ));
     }
     lines
 }
@@ -185,11 +199,11 @@ fn details(origin: &Origin) -> Vec<String> {
         origin.finding,
         Finding::Exact | Finding::Listed | Finding::Unrelated
     );
-    if let Some(seen) = origin.by_layer.as_ref().filter(|_| compared) {
-        lines.extend(layer_by_layer(seen));
+    if let Some(seen) = origin.alone.as_ref().filter(|_| compared) {
+        lines.extend(block_by_block(seen));
     }
     // The headline says something else then, but what the first look found still holds.
-    if more_than_found(origin).is_some_and(|seen| seen.removed) {
+    if more_than_found(origin).is_some() {
         lines.push(match origin.finding {
             Finding::Repackaged => format!(
                 "Taken as a whole it differs from {} only as much as storing the same weights in another way does. A change this small hides in that.",
@@ -357,69 +371,87 @@ pub fn Altered(scope: Scope, anatomy: Arc<Anatomy>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use synapse_protocol::local::{Cut, Search};
+    use synapse_protocol::local::{Cut, Hint, Search};
 
-    /// A model that looks repackaged, of which some layers agree.
-    fn layered(lost: usize, left: f32) -> Origin {
+    /// A model that looks repackaged, with some blocks that lost a direction and some patched ones.
+    fn blocks(lost: usize, left: f32, narrow: u32) -> Origin {
+        let hint = |layer: u32| Hint {
+            layer,
+            forward: false,
+            opposite: -0.3,
+            few: 0.1,
+            narrow: (10..10 + narrow).contains(&layer),
+        };
         let cut = |layer: u32| Cut {
             layer,
-            agree: 0.97,
-            opposite: [-0.99, -0.98],
-            left: [left; 2],
-            lost: (layer as usize) < 26 + lost,
+            forward: false,
+            opposite: -0.99,
+            left,
+            directions: u32::from((layer as usize) < lost),
         };
         Origin {
             against: "a:1b".into(),
             finding: Finding::Repackaged,
-            by_layer: Some(ByLayer {
-                tested: 40,
-                agree: (26..32).collect(),
-                closest: 0.4,
-                read: (26..29).map(cut).collect(),
+            alone: Some(Alone {
+                each: (0..40).map(hint).collect(),
+                narrow,
+                patched: narrow >= 3,
+                read: (0..3).map(cut).collect(),
                 removed: lost >= 3,
             }),
             ..Origin::default()
         }
     }
 
+    fn all(origin: &Origin) -> String {
+        format!("{} {}", headline(origin), details(origin).join(" "))
+    }
+
     #[test]
-    fn a_removal_in_a_few_layers_is_not_called_unaltered() {
-        let origin = layered(3, 0.0);
-        let all = format!("{} {}", headline(&origin), details(&origin).join(" "));
-        assert!(all.starts_with("A direction was taken out"), "{all}");
-        assert!(!all.contains("No sign of an alteration"), "{all}");
-        assert!(all.contains("In 6 of 40 layers (layers 27, 28, 29, 30, 31, 32)"));
-        assert!(all.contains("Almost nothing of it is left"), "{all}");
-        assert!(all.contains("not what it stood for"), "{all}");
-        let half = details(&layered(3, 0.5)).join(" ");
+    fn a_removal_in_a_few_blocks_is_not_called_unaltered() {
+        let told = all(&blocks(3, 0.0, 0));
+        assert!(told.starts_with("A direction was taken out"), "{told}");
+        assert!(told.contains("in 3 of them the change is the opposite"));
+        assert!(told.contains("Almost nothing of it is left"), "{told}");
+        assert!(told.contains("not what it stood for"), "{told}");
+        let half = all(&blocks(3, 0.5, 0));
         assert!(half.contains("About 50% of it is left"), "{half}");
-        let over = details(&layered(3, -0.5)).join(" ");
+        let over = all(&blocks(3, -0.5, 0));
         assert!(over.contains("50% of it the other way round"), "{over}");
     }
 
     #[test]
-    fn layers_that_agree_are_not_called_a_removal_by_themselves() {
-        let origin = layered(1, 0.0);
-        let all = format!("{} {}", headline(&origin), details(&origin).join(" "));
-        assert!(all.contains("does not confirm"), "{all}");
-        assert!(!all.contains("A direction was taken out"), "{all}");
-        assert!(!all.contains("No sign of an alteration"), "{all}");
+    fn a_patch_is_told_without_calling_it_a_removal() {
+        let told = all(&blocks(0, 0.6, 20));
+        assert!(told.starts_with("This model was patched"), "{told}");
+        assert!(told.contains("20 of 40 blocks"), "{told}");
+        assert!(told.contains("layers 11 to 30"), "{told}");
+        assert!(!told.contains("was taken out of this model"), "{told}");
     }
 
     #[test]
-    fn layers_that_show_nothing_leave_the_finding_as_it_was() {
-        let mut origin = layered(0, 0.0);
-        let seen = origin.by_layer.as_mut().unwrap();
-        (seen.agree, seen.read) = (vec![4], Vec::new());
+    fn hints_that_come_to_nothing_leave_the_finding_as_it_was() {
+        let mut origin = blocks(1, 0.6, 0);
         assert!(headline(&origin).contains("No sign of an alteration"));
-        let lines = details(&origin).join(" ");
+        assert!(all(&origin).contains("in 1 of them"));
+        origin.alone.as_mut().unwrap().read.clear();
+        assert!(all(&origin).contains("Too few of them hint"));
+        origin.alone.as_mut().unwrap().each.clear();
+        assert!(all(&origin).contains("could not be checked one by one"));
+    }
+
+    #[test]
+    fn one_direction_is_not_said_to_be_a_removal_unless_it_is() {
+        let mut origin = blocks(0, 1.0, 0);
+        origin.finding = Finding::OneDirection;
+        origin.direction = Some((9, 10));
+        let told = headline(&origin);
         assert!(
-            lines.contains("1 of these layers show that, and it takes 3"),
-            "{lines}"
+            told.contains("so does training towards one thing"),
+            "{told}"
         );
-        origin.by_layer.as_mut().unwrap().tested = 0;
-        let lines = details(&origin).join(" ");
-        assert!(lines.contains("could not be checked one by one"), "{lines}");
+        origin.alone.as_mut().unwrap().removed = true;
+        assert!(headline(&origin).starts_with("A direction was taken out"));
     }
 
     fn searching(blocks: u32, aligned: u32, untouched: u32) -> Origin {

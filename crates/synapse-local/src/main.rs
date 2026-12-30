@@ -212,12 +212,13 @@ fn told(model: &str, origin: &Origin) {
             println!("  WARNING: that file is named {listed}. Its contents are something else.");
         }
     }
-    if let Some(seen) = &origin.by_layer {
+    if let Some(seen) = &origin.alone {
         println!(
-            "  layer by layer: {} of {} agree, {} read in full, direction removed: {}",
-            seen.agree.len(),
-            seen.tested,
+            "  block by block: {} tested, {} changed along a few directions, {} read in full, {} of those lost a direction, removed: {}",
+            seen.each.len(),
+            seen.narrow,
             seen.read.len(),
+            seen.read.iter().filter(|c| c.lost()).count(),
             seen.removed
         );
     }

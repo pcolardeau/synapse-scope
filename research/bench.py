@@ -12,7 +12,7 @@ files hold only some blocks, cannot be run, and are deleted after each case.
   python bench.py --base DIR --heard DIR --tool PROGRAM --out FILE [--only TEXT] [--pairs 0 1 2]
 
 DIR of --heard holds what `synapse-local capture` kept of each topic, as TOPIC-LAYER.
-What the cases are expected to give was written down before any was run: see EXPECTED.
+What the cases are expected to give was written down before any was run: see NOT_REMOVED.
 """
 
 import argparse
@@ -141,13 +141,10 @@ def cases(heard):
 # Whether a direction was taken out. The program should say so for these, and for no other.
 NOT_REMOVED = {"nothing, packed another way", "lightly trained", "trained harder",
                "trained towards one thing", "one thing made stronger"}
-# Those the rule cannot see as it is built, because it needs both blocks of three layers changed alike.
-BLIND = {"removed in 2 layers", "only the feed-forward blocks", "only the attention blocks",
-         "another direction in each block"}
 
 
 def expected(name):
-    return "quiet" if name in NOT_REMOVED else "missed" if name in BLIND else "found"
+    return "quiet" if name in NOT_REMOVED else "found"
 
 
 class Packer:
@@ -232,18 +229,19 @@ def main():
                 if ran.returncode:
                     raise SystemExit(ran.stderr)
                 saw = json.loads(ran.stdout)
-                layers = saw["by_layer"] or {"agree": [], "read": [], "removed": False, "closest": 0}
+                alone = saw["alone"] or {"each": [], "read": [], "removed": False, "narrow": 0}
                 direction = saw["finding"] == "OneDirection"
                 told = {"case": case, "topic": topic, "expected": expected(case), "finding": saw["finding"],
                         "one_direction": direction, "stands_out": saw["searched"]["stands_out"],
-                        "aligned": saw["searched"]["aligned"], "agree": len(layers["agree"]),
-                        "closest": layers["closest"], "removed": layers["removed"],
-                        "opposite": [c["opposite"] for c in layers["read"]],
-                        "left": [c["left"] for c in layers["read"]]}
+                        "aligned": saw["searched"]["aligned"], "removed": alone["removed"],
+                        "narrow": alone["narrow"], "blocks": len(alone["each"]),
+                        "hints": sorted(round(h["opposite"], 3) for h in alone["each"])[:6],
+                        "few": sorted((round(h["few"], 3) for h in alone["each"]), reverse=True)[:6],
+                        "read": alone["read"]}
                 with open(out, "a", encoding="utf-8") as file:
                     file.write(json.dumps(told) + "\n")
                 print(f"{case:38} {topic:18} expected {told['expected']:6} | first look {saw['finding']:12} | "
-                      f"{told['agree']:2} agree, removed {layers['removed']} | {time.time() - begun:.0f}s", flush=True)
+                      f"{told['narrow']:2} narrow, removed {alone['removed']} | {time.time() - begun:.0f}s", flush=True)
 
 
 if __name__ == "__main__":

@@ -8,9 +8,9 @@ use anyhow::{Result, ensure};
 use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
 use synapse_protocol::local::{
-    Anatomy, ByLayer, Certainty, Claim, Cut, Difference, Evidence, Finding, GuardInfo, Held, LOOKS,
-    Lens, Method, ModelInfo, Moment, Origin, Readiness, Search, Source, Step, Swap, Unit, Update,
-    write,
+    Alone, Anatomy, Certainty, Claim, Cut, Difference, Evidence, Finding, GuardInfo, Held, Hint,
+    LOOKS, Lens, Method, ModelInfo, Moment, Origin, Readiness, Search, Source, Step, Swap, Unit,
+    Update, write,
 };
 
 const SOON: Duration = Duration::from_secs(60);
@@ -56,10 +56,20 @@ fn info(name: &str, readiness: Readiness) -> ModelInfo {
 fn cut(layer: u32) -> Cut {
     Cut {
         layer,
-        agree: 0.98,
-        opposite: [-0.99, -0.99],
-        left: [0.5, 0.5],
-        lost: true,
+        forward: false,
+        opposite: -0.99,
+        left: 0.5,
+        directions: 1,
+    }
+}
+
+fn hint(layer: u32) -> Hint {
+    Hint {
+        layer,
+        forward: false,
+        opposite: -0.3,
+        few: 0.2,
+        narrow: false,
     }
 }
 
@@ -165,10 +175,10 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                         stands_out: 2.4,
                         aligned: 9,
                     }),
-                    by_layer: Some(ByLayer {
-                        tested: 3,
-                        agree: vec![0, 1, 2],
-                        closest: 0.0,
+                    alone: Some(Alone {
+                        each: (0..3).map(hint).collect(),
+                        narrow: 0,
+                        patched: false,
                         read: (0..3).map(cut).collect(),
                         removed: true,
                     }),
@@ -346,7 +356,10 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     );
     ensure!(origin.contains("2.4 times"), "{origin}");
     // The second look at each layer is told beside it.
-    ensure!(origin.contains("In 3 of 3 layers"), "{origin}");
+    ensure!(
+        origin.contains("in 3 of them the change is the opposite"),
+        "{origin}"
+    );
     ensure!(origin.contains("About 50% of it is left"), "{origin}");
     // What was changed around the weights is shown, as text and never as part of the page.
     ensure!(origin.contains("not what its name says"), "{origin}");
