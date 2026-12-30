@@ -94,20 +94,20 @@ class Rounded:
     def size(self, layer, end):
         return self.blocks.get(f"blk.{layer}.{end}.weight", (None,))[0]
 
-    def rows(self, layer, end, first):
+    def rows(self, layer, end, first, count=ROWS):
         (across, _), kind, offset = self.blocks[f"blk.{layer}.{end}.weight"]
         about = self.library.ggml_get_type_traits(kind).contents
         long = across // about.block * about.size
         begin = self.start + offset + first * long
-        raw = np.zeros((ROWS * long + 7) // 8, np.uint64)
-        raw.view(np.uint8)[: ROWS * long] = self.data[begin:begin + ROWS * long]
-        out = np.empty(ROWS * across, np.float32)
+        raw = np.zeros((count * long + 7) // 8, np.uint64)
+        raw.view(np.uint8)[: count * long] = self.data[begin:begin + count * long]
+        out = np.empty(count * across, np.float32)
         if kind == 0:
             out[:] = raw.view(np.float32)[: out.size]
         else:
             call = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64)
             call(about.to_numbers)(raw.ctypes.data, out.ctypes.data, out.size)
-        return out.reshape(ROWS, -1)
+        return out.reshape(count, -1)
 
 
 class Full:
@@ -123,9 +123,9 @@ class Full:
         block = self.block(layer, end)
         return block and tuple(reversed(block[1]))
 
-    def rows(self, layer, end, first):
+    def rows(self, layer, end, first, count=ROWS):
         kind, (_, across), raw = self.block(layer, end)
-        return anatomy.numbers((kind, (ROWS, across), raw[first * across:(first + ROWS) * across]))
+        return anatomy.numbers((kind, (count, across), raw[first * across:(first + count) * across]))
 
 
 def weights(path):
