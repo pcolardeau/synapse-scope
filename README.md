@@ -205,6 +205,7 @@ dist-local/synapse-local inspect a.gguf          # is this file safe to open?
 dist-local/synapse-local origin a.gguf b.gguf    # compare two files, without a network
 dist-local/synapse-local origin llama3.1:8b --record case.jsonl   # and keep a sealed, signed record
 dist-local/synapse-local sealed case.jsonl       # check the seals and signatures of a record
+dist-local/synapse-local report case.jsonl       # write it out for others
 dist-local/synapse-local guard llama3.1:8b       # learn what its refusals look like, and score it
 dist-local/synapse-local profile llama3.1:8b     # record what it declines, and what happens before it does
 dist-local/synapse-local compare ORIGINAL COPY     # its weights and how it acts, side by side
@@ -363,6 +364,28 @@ this computer's own. Whoever holds the key can sign anything. Records cut off th
 note the last seal elsewhere if that matters. Records from before 1.6.0 are not signed.
 
 The text that is signed is `synapse-scope record N SEAL` and a line break, so other tools can check it too.
+
+### A report for others
+
+`report FILE` writes a sealed record out in Markdown: what was compared, the checksums and how each was
+obtained, what was found, whether the seals and signatures hold, and what all this does not show. Text from a model
+is written so that it cannot pass for part of the report.
+
+`scan --inventory models.cdx.json` writes the models and what was found as a [CycloneDX](https://cyclonedx.org) 1.7
+inventory. It gives a checksum as the model's own only if it was worked out from the contents.
+
+### Signed models
+
+`signature FOLDER --key KEY.pem` checks a model against its signature in the
+[OpenSSF Model Signing](https://github.com/ossf/model-signing-spec) format, which some publishers add as `model.sig`.
+It ends with 0, 3 or 4 like [`scan`](#all-models-at-once).
+
+- **Bare keys are followed** (P-256, P-384 and P-521, with SHA-256 for the files). The five signatures by a key among the
+  project's own fixtures, made by four versions of its tool and by another program, all held.
+- **Certificates and Sigstore are not.** Then the files are compared with the list, and the result is *unsettled*,
+  because who wrote that list was not checked.
+- **The earliest form**, from before version 0.3 of its tool, is turned down.
+- It lists every file that was left out of the check, since a signature can name files to skip.
 
 ## What a developer's guardrails look like
 
