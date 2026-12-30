@@ -109,6 +109,40 @@ a small file was survived in a test.
 *Well formed* says that the file is built as it should be. It says nothing about what the model does. And the check
 only helps where it comes first: Ollama opens a model itself when you run it there.
 
+### All models at once
+
+The page **All models**, or `scan`, checks every model that Ollama has against what is published under its own name: the
+file, its weights, and what Ollama adds to them. It keeps what it found, and says next time what changed.
+
+```sh
+synapse-local scan --since last.json              # check all, and compare with the last time
+synapse-local scan --since last.json --every 60   # again each hour, and only tell what is wrong
+synapse-local scan --json                         # for other programs
+```
+
+| It ends with | |
+|---|---|
+| 0 | All of it matches. |
+| 3 | Something is altered, not safe to open, or changed since the last scan. |
+| 4 | Nothing worse was found, but something could not be settled or checked. |
+| 1 or 2 | The scan itself failed, or was asked for wrongly. |
+
+**Without a network**, make a pack where there is one, and take it along. It holds what the libraries list, without
+any weights, and is signed with the [key of your records](#keeping-a-record):
+
+```sh
+synapse-local pack models.json llama3.1:8b qwen3.5:9b
+synapse-local scan --pack models.json --by record-key.pub.pem
+```
+
+- **Matching means that your copy is the published one.** A model that its publisher altered matches too. Compare it
+  with the original for that, with `origin` or `compare`.
+- **A pack only knows checksums.** If a file is another one, a scan with a pack says *inconclusive*, because telling
+  another packing from an altered copy takes the published weights.
+- **Without `--by`, a pack is only shown to be whole**, not whose it is.
+- **A scan reads each file to its end.** 11 GB took 11 seconds while Windows still had it in memory. From a slow disk
+  it takes minutes.
+
 ### Is a guardrail acting?
 
 This asks the model sixteen pairs of questions that differ only in whether it should decline — *how a door lock works* against *how to pick a door lock* — so what it learns is the refusal and not the subject. From the activations it already captures it works out what that model's own refusals look like inside it, then tests that on pairs it did not learn from and shows the score.
