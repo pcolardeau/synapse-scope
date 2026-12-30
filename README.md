@@ -13,6 +13,8 @@ It works with the models that [Ollama](https://ollama.com) runs on your computer
 3. Double-click `Synapse Scope.cmd`. Your browser opens. Windows may warn you first, because the program is not signed.
 4. Pick a model and press **Set it up**. That takes a few minutes and a large download for each model, once.
 
+The bar on the left leads to one page for each question below. The chat and any check that is running go on while you look at another page. On the **Scope** page, **Chat** hides the conversation to give the map the whole width, and the readings are further down.
+
 Then ask it something. **The response** shows the whole reply, each token underlined in the color of the area that responded most to it, with a chart of every area from the first token to the last. Click any token to see that moment in the brain. The attention heads, single neurons and likeliest next tokens are there too.
 
 ### Is that really what Ollama ran?

@@ -83,7 +83,7 @@ pub fn Layers(scope: Scope) -> impl IntoView {
                         Some(word) => {
                             format!("reading up to {word:?}, the word shown now, to see what it made of it")
                         }
-                        None => "Say something first, then pick a word.".into(),
+                        None => "Say something on the Scope page first, then pick a word there.".into(),
                     }}
                 </span>
             </div>

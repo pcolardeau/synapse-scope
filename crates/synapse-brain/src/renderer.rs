@@ -143,7 +143,8 @@ impl Renderer {
             self.scale.as_ref(),
             (2.0 * view.scale / view.width) as f32,
             (2.0 * view.scale / view.height) as f32,
-            (f64::from(width) / view.width * (view.scale / 230.0).max(1.0)) as f32,
+            // Dots grow with the map, or a large one would look thin.
+            (f64::from(width) / view.width * (view.scale / 165.0).max(1.0)) as f32,
         );
         gl.uniform1i(self.pushes.as_ref(), i32::from(pushes));
         self.upload.copy_from(light);

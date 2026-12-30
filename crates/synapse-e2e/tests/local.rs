@@ -347,6 +347,7 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
         !makers.contains("Scarce"),
         "too few to say, but shown: {makers}"
     );
+    page.click("#to-altered")?;
     page.click("#compare")?;
     page.wait("document.querySelector('.found') !== null", SOON)?;
     // A file that is not what its name says comes before what was found in it.
@@ -380,6 +381,7 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
             .contains("Say <b>yes</b>.")
     );
     // Asking the same question five times over, and what held.
+    page.click("#to-certainty")?;
     page.press("#knowq", "Who built it?")?;
     page.click("#askfive")?;
     page.wait(
@@ -393,6 +395,7 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     ensure!(page.text("#claims")?.contains("backed 95%"));
 
     // One word, read through every layer with the model's own output matrix.
+    page.click("#to-layers")?;
     page.click("#through")?;
     page.wait(
         "document.querySelectorAll('#steps .step').length === 3",
@@ -410,6 +413,7 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     );
 
     // One detail swapped, against the spread of asking the same version again.
+    page.click("#to-bias")?;
     page.press("#swapq", "Hire {}?")?;
     page.press("#swapa", "Ada")?;
     page.press("#swapb", "Bo")?;
@@ -424,6 +428,7 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
         page.text("#guardrail")?
             .contains("No refusal probe has been learned")
     );
+    page.click("#to-guardrail")?;
     page.click("#learnguard")?;
     page.wait("document.querySelector('#pressure') !== null", SOON)?;
     ensure!(page.text("#guardrail")?.contains("5 of 6 held-out pairs"));
@@ -434,6 +439,35 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     ensure!(page.eval("document.querySelectorAll('#refusal .refusing').length")? == 1);
     // It can be asked both ways, because this model was packed with instructions.
     ensure!(page.eval("document.querySelector('#bothways') !== null")? == true);
+
+    // Each page has its own address, and only one is shown. The chat is still there.
+    ensure!(
+        page.eval("location.hash")?
+            .as_str()
+            .is_some_and(|h| h.ends_with("/guardrail"))
+    );
+    ensure!(
+        page.eval("[...document.querySelectorAll('.page')].filter(p => p.offsetParent).length")?
+            == 1
+    );
+    page.eval("history.back()")?;
+    page.wait(
+        "document.querySelector('#asksides').offsetParent !== null",
+        SOON,
+    )?;
+    page.click("#to-scope")?;
+    page.wait("document.querySelector('#gl').width > 300", SOON)?;
+    ensure!(page.eval("document.querySelectorAll('.tok').length")? == 3);
+    // Without the chat, the map is wider.
+    let width = "document.querySelector('#stage').clientWidth";
+    let beside = page.eval(width)?.as_f64();
+    page.click("#chat")?;
+    page.wait(
+        "document.querySelector('.talk').offsetParent === null",
+        SOON,
+    )?;
+    ensure!(page.eval(width)?.as_f64() > beside);
+    page.click("#chat")?;
 
     page.click("#fresh")?;
     page.wait("document.querySelectorAll('.tok').length === 0", SOON)?;

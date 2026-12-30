@@ -2,7 +2,7 @@
 
 use synapse_core::Area;
 
-pub const BACKGROUND: &str = "#0b0a0b";
+pub const BACKGROUND: &str = "#0a0712";
 pub const SURFACE: &str = "#171517";
 pub const INK: &str = "#f3eff0";
 pub const MARK: &str = "#e76624";

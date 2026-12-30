@@ -5,6 +5,7 @@ mod client;
 mod evidence;
 mod guard;
 mod lens;
+mod nav;
 mod origin;
 mod panels;
 mod swap;
@@ -25,10 +26,11 @@ use client::Scope;
 use evidence::Gathered;
 use guard::Guardrail;
 use lens::Layers;
+use nav::{Page, Rail, leads_to, shown, wanted};
 use origin::Altered;
 use panels::{
-    Agreement, Areas, Composer, Conversation, Heads, NextWord, TheResponse, Transport, Units,
-    WhatIsReal,
+    Agreement, Areas, Composer, Conversation, Heads, NextWord, Status, TheResponse, Transport,
+    Units, WhatIsReal,
 };
 use swap::Biased;
 use viewer::Viewer;
@@ -100,45 +102,8 @@ pub fn unit_word(unit: Unit) -> &'static str {
     }
 }
 
-/// The model named after the # in the address.
-fn wanted() -> Option<String> {
-    let hash = window().location().hash().unwrap_or_default();
-    let name = js_sys::decode_uri_component(hash.trim_start_matches('#')).ok()?;
-    Some(String::from(name)).filter(|n| !n.is_empty())
-}
-
-/// The name of the tool, with the mark beside it. The six nodes keep the colours they have
-/// everywhere else; only the hub takes the accent, so the mark cannot be read as a reading.
 #[component]
-fn Logo() -> impl IntoView {
-    let nodes = [
-        (16.0, 6.5, "#338ced"),
-        (24.2, 11.2, "#e76624"),
-        (24.2, 20.8, "#00a888"),
-        (16.0, 25.5, "#d28e05"),
-        (7.8, 20.8, "#e24d8b"),
-        (7.8, 11.2, "#0aac23"),
-    ];
-    let spokes = nodes.iter().map(|&(x, y, _)| {
-        view! { <line x1="16" y1="16" x2=x.to_string() y2=y.to_string()/> }
-    });
-    let dots = nodes.iter().map(|&(x, y, fill)| {
-        view! { <circle cx=x.to_string() cy=y.to_string() r="2.6" fill=fill/> }
-    });
-    view! {
-        <div class="logo">
-            <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-                <g class="spokes">{spokes.collect_view()}</g>
-                <circle cx="16" cy="16" r="3.4" class="hub"/>
-                {dots.collect_view()}
-            </svg>
-            <span class="word">"Synapse" <b>"Scope"</b></span>
-        </div>
-    }
-}
-
-#[component]
-fn ModelPicker(scope: Scope) -> impl IntoView {
+fn ModelPicker(scope: Scope, page: RwSignal<Page>) -> impl IntoView {
     let models = Memo::new(move |_| scope.read(|v| v.models().to_vec()));
     let chosen = Memo::new(move |_| scope.read(|v| v.chosen().cloned()));
     let setup = move || {
@@ -164,9 +129,9 @@ fn ModelPicker(scope: Scope) -> impl IntoView {
                 id="model"
                 on:change=move |event| {
                     // A new model is a new brain, so the page starts again.
-                    let name = String::from(js_sys::encode_uri_component(&event_target_value(&event)));
+                    let to = leads_to(&event_target_value(&event), page.get_untracked());
                     let location = window().location();
-                    let _ = location.set_hash(&name);
+                    let _ = location.set_hash(&to);
                     let _ = location.reload();
                 }
             >
@@ -241,6 +206,9 @@ fn App() -> impl IntoView {
     let chat = (js_sys::Math::random() * f64::from(u32::MAX)) as u32;
     let scope = Scope::new(Viewer::new(prefers_less_motion(), chat));
     let pace = RwSignal::new(340.0);
+    let page = shown(scope);
+    // Without the chat beside it, the map takes the whole width.
+    let chat_shown = RwSignal::new(true);
     spawn_local(async move {
         match client::models().await {
             Ok(models) => scope.act(|v| v.list(models, wanted().as_deref())),
@@ -262,54 +230,72 @@ fn App() -> impl IntoView {
                 .into()
         }
     };
+    let away = move |one: Page| move || page.get() != one;
     view! {
+        <Rail scope page/>
         <main>
-            <div class="top">
-                <header>
-                    <Logo/>
-                    <h1>"Inside your own models " <span class="version">{VERSION}</span></h1>
-                    <p class="soft" id="intro">{intro}</p>
-                    <ModelPicker scope/>
-                </header>
-                <section class="view" aria-label="What is firing">
-                    {move || {
-                        anatomy.track();
-                        // Only there once, when the model opens.
-                        scope.viewer.try_update_untracked(Viewer::take_layout).flatten().map(|layout| {
-                            view! { <LocalBrain scope layout pace/> }
-                        })
-                    }}
-                    <Transport scope pace/>
-                </section>
-                <section class="talk" aria-label="Conversation">
-                    <Conversation scope/>
-                    <Composer scope/>
-                </section>
+            <header>
+                <h1>"Inside your own models " <span class="version">{VERSION}</span></h1>
+                <ModelPicker scope page/>
+                <Status scope/>
+            </header>
+            <div class="page" id="scope" hidden=away(Page::Scope)>
+                <div class="top" class:alone=move || !chat_shown.get()>
+                    <section class="view" aria-label="What is firing">
+                        {move || {
+                            anatomy.track();
+                            // Only there once, when the model opens.
+                            scope.viewer.try_update_untracked(Viewer::take_layout).flatten().map(|layout| {
+                                view! { <LocalBrain scope layout pace/> }
+                            })
+                        }}
+                        <div class="controls">
+                            <Transport scope pace/>
+                            <button
+                                id="chat"
+                                aria-pressed=move || chat_shown.get().to_string()
+                                on:click=move |_| chat_shown.update(|shown| *shown = !*shown)
+                            >
+                                "Chat"
+                            </button>
+                        </div>
+                    </section>
+                    <section class="talk" aria-label="Conversation" hidden=move || !chat_shown.get()>
+                        <Conversation scope/>
+                        <Composer scope/>
+                    </section>
+                </div>
+                <p class="soft small" id="intro">{intro}</p>
+                {move || anatomy.get().map(|anatomy| view! {
+                    <div class="measured" hidden=move || quiet.get()>
+                        <TheResponse scope/>
+                        <Areas scope/>
+                        <div class="three">
+                            <NextWord scope/>
+                            <Heads scope anatomy=anatomy.clone()/>
+                            <Units scope unit=anatomy.unit per_layer=anatomy.units as usize/>
+                        </div>
+                        <Agreement scope newer=anatomy.newer/>
+                    </div>
+                })}
             </div>
+            // Every page stays in place, so that a check goes on while another page is shown.
             {move || anatomy.get().map(|anatomy| view! {
-                <div class="measured" hidden=move || quiet.get()>
-                <TheResponse scope/>
-                <Areas scope/>
-                <div class="three">
-                    <NextWord scope/>
-                    <Heads scope anatomy=anatomy.clone()/>
-                    <Units scope unit=anatomy.unit per_layer=anatomy.units as usize/>
-                </div>
-                <Agreement scope newer=anatomy.newer/>
-                </div>
-                // These five stand side by side rather than one below the other, so a wide
-                // screen shows what can be asked of the model at a glance instead of a
-                // column of narrow panels down the left edge.
-                <div class="tools">
-                    <Layers scope/>
-                    <Knows scope/>
-                    <Biased scope/>
-                    <Guardrail scope/>
-                    <Altered scope anatomy=anatomy.clone()/>
-                    <Gathered/>
-                </div>
-                <WhatIsReal anatomy/>
+                <div class="page" hidden=away(Page::Layers)><Layers scope/></div>
+                <div class="page" hidden=away(Page::Knows)><Knows scope/></div>
+                <div class="page" hidden=away(Page::Biased)><Biased scope/></div>
+                <div class="page" hidden=away(Page::Guardrail)><Guardrail scope/></div>
+                <div class="page" hidden=away(Page::Altered)><Altered scope anatomy=anatomy.clone()/></div>
+                <div class="page" hidden=away(Page::Real)><WhatIsReal anatomy/></div>
             })}
+            <div class="page" hidden=away(Page::Gathered)><Gathered/></div>
+            <p
+                class="soft"
+                id="unopened"
+                hidden=move || anatomy.get().is_some() || matches!(page.get(), Page::Scope | Page::Gathered)
+            >
+                "This page needs a model. It fills in once one is open."
+            </p>
         </main>
     }
 }

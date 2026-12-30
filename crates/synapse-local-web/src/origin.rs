@@ -325,7 +325,7 @@ pub fn Altered(scope: Scope, anatomy: Arc<Anatomy>) -> impl IntoView {
         <section class="ruled" id="altered">
             <h2>"Has this model been altered?"</h2>
             <p class="small soft">
-                "This first reads the whole file that Ollama runs, to see whether it is what its name says, and compares the template, instructions and settings around it with what is published. Then it compares the weights with those of a published model. It reads a random sample of every block from the library where it was published, 50 to 200 MB for most models. If some layers look as if a direction was taken out, it reads a few of them in full, which can be another 100 to 400 MB, and over 1 GB for the largest models."
+                "This first reads the whole file that Ollama runs, to see whether it is what its name says, and compares the template, instructions and settings around it with what is published. Then it compares the weights with those of a published model. It reads a random sample of every block from the library where it was published, 50 to 200 MB for most models. If some blocks look as if a direction was taken out, it reads a few of them in full, which can be another few hundred MB, and over 1 GB for the largest models."
             </p>
             <div class="play">
                 <label class="small" for="against">"Compare with"</label>

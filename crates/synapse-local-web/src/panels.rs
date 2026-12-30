@@ -215,11 +215,28 @@ fn speaker_name(speaker: Speaker) -> &'static str {
     }
 }
 
+/// What the program is doing, on every page.
+#[component]
+pub fn Status(scope: Scope) -> impl IntoView {
+    let progress = move || scope.read(|v| v.progress()).map(|p| p * 100.0);
+    view! {
+        <div
+            id="load"
+            role="progressbar"
+            aria-label="Progress"
+            aria-valuenow=move || progress().map(|p| format!("{p:.0}"))
+            hidden=move || progress().is_none()
+        >
+            <i style:width=move || format!("{:.1}%", progress().unwrap_or(0.0))></i>
+        </div>
+        <p class="small soft" id="status" role="status">{move || scope.read(|v| v.status().to_string())}</p>
+    }
+}
+
 #[component]
 pub fn Composer(scope: Scope) -> impl IntoView {
     let answering = Memo::new(move |_| scope.read(|v| v.answering()));
     let can_ask = Memo::new(move |_| scope.read(|v| v.can_ask()));
-    let progress = move || scope.read(|v| v.progress()).map(|p| p * 100.0);
     let on_submit = move |event: SubmitEvent| {
         event.prevent_default();
         scope.act(|v| v.submit());
@@ -242,16 +259,6 @@ pub fn Composer(scope: Scope) -> impl IntoView {
                 {move || if answering.get() { "Stop" } else { "Send" }}
             </button>
         </form>
-        <div
-            id="load"
-            role="progressbar"
-            aria-label="Progress"
-            aria-valuenow=move || progress().map(|p| format!("{p:.0}"))
-            hidden=move || progress().is_none()
-        >
-            <i style:width=move || format!("{:.1}%", progress().unwrap_or(0.0))></i>
-        </div>
-        <p class="small soft" id="status" role="status">{move || scope.read(|v| v.status().to_string())}</p>
         <div class="ideas" id="ideas">
             {IDEAS
                 .map(|idea| view! {
