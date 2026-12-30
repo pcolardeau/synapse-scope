@@ -56,7 +56,7 @@ pub fn Fleet(scope: Scope) -> impl IntoView {
             <div class="play">
                 <button
                     id="checkall"
-                    disabled=move || scope.read(|v| v.busy())
+                    disabled=move || !scope.read(|v| v.can_check_all())
                     on:click=move |_| scope.act(|v| v.check_all())
                 >
                     {move || match (scanning.get(), scan.with(|s| (s.models.len(), s.count))) {
@@ -71,10 +71,13 @@ pub fn Fleet(scope: Scope) -> impl IntoView {
                     let trouble = s.trouble.as_ref().map(|why| view! { <p>{format!("It stopped early: {why}.")}</p> });
                     let told = s.whole.then(|| view! { <p class="found" id="scansum">{summary(&s.models, s.gone.len())}</p> });
                     let gone = s.gone.iter().map(|name| view! { <p class="small">{format!("Not there any more: {name}")}</p> });
+                    // What needs a look comes first. Models that came to the same keep their order.
+                    let mut models: Vec<&Checked> = s.models.iter().collect();
+                    models.sort_by_key(|one| std::cmp::Reverse(one.outcome()));
                     view! {
                         {trouble}
                         {told}
-                        <ul>{s.models.iter().map(row).collect_view()}</ul>
+                        <ul>{models.into_iter().map(row).collect_view()}</ul>
                         {gone.collect_view()}
                     }
                 })}

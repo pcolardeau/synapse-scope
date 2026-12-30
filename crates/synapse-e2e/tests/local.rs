@@ -216,6 +216,7 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
         (
             "api/scan",
             stream(&[
+                Update::Checked(Box::new(Checked::failed("other:2b", "offline".into())), 2),
                 Update::Checked(
                     Box::new(Checked {
                         file: Some(Grade::WellFormed),
@@ -228,7 +229,6 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                     }),
                     2,
                 ),
-                Update::Checked(Box::new(Checked::failed("other:2b", "offline".into())), 2),
                 Update::Scanned {
                     gone: vec!["old:1b".into()],
                 },
@@ -470,6 +470,8 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     ensure!(scan.contains("the hidden <b>instructions</b>"), "{scan}");
     ensure!(scan.contains("could not be checked: offline"), "{scan}");
     ensure!(page.eval("document.querySelectorAll('#scan .alarm').length")? == 1);
+    let first = page.eval("document.querySelector('#scan li .found').textContent")?;
+    ensure!(first == "small:1b", "{first}");
     // Asking the same question five times over, and what held.
     page.click("#to-certainty")?;
     page.press("#knowq", "Who built it?")?;

@@ -326,9 +326,14 @@ impl Viewer {
         vec![Request::Behave(Compare { model, against })]
     }
 
+    /// Before the models are known, one of them is about to be opened, and that would end a scan.
+    pub fn can_check_all(&self) -> bool {
+        !self.busy() && !self.models.is_empty()
+    }
+
     /// Checks every installed model. This needs none of them to be open.
     pub fn check_all(&mut self) -> Vec<Request> {
-        if self.busy() {
+        if !self.can_check_all() {
             return Vec::new();
         }
         self.doing = Doing::Scanning;
@@ -1063,6 +1068,8 @@ mod tests {
 
     #[test]
     fn a_scan_that_stops_is_not_taken_for_a_whole_one() {
+        // A scan that starts before the page opens its model would be dropped.
+        assert!(Viewer::new(false, 1).check_all().is_empty());
         let mut viewer = opened();
         assert_eq!(viewer.check_all(), [Request::Scan]);
         assert!(viewer.scanning() && viewer.check_all().is_empty());
