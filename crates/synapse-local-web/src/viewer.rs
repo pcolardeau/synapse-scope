@@ -6,7 +6,7 @@ use synapse_brain::{Layout, Shape};
 use synapse_core::frame::decode_strength;
 use synapse_core::{Area, FrameRole};
 use synapse_protocol::local::{
-    Again, Anatomy, Ask, Behaviour, Certainty, Compare, GuardAsk, GuardInfo, LOOKS, Lens,
+    Again, Anatomy, Ask, Behaviour, Certainty, Checked, Compare, GuardAsk, GuardInfo, LOOKS, Lens,
     ModelInfo, Moment, Origin, Readiness, Swap, Swapped, Through, Update,
 };
 
@@ -28,6 +28,7 @@ pub enum Request {
     Ask(Ask),
     Compare(Compare),
     Behave(Compare),
+    Scan,
     Guard(GuardAsk),
     Rethink(Again),
     Swap(Swapped),
@@ -46,6 +47,7 @@ enum Doing {
     Answering,
     Comparing,
     Behaving,
+    Scanning,
     Guarding,
     Rethinking,
     Swapping,
@@ -89,6 +91,16 @@ pub fn leader(levels: &[f32; 7]) -> Option<(Area, f32)> {
     clear.max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Scan {
+    pub models: Vec<Checked>,
+    pub count: u32,
+    pub gone: Vec<String>,
+    /// It went through to the end.
+    pub whole: bool,
+    pub trouble: Option<String>,
+}
+
 #[derive(Debug)]
 pub struct Viewer {
     models: Vec<ModelInfo>,
@@ -123,6 +135,8 @@ pub struct Viewer {
     origin: Option<Result<Origin, String>>,
     /// And how it acts beside another.
     behaviour: Option<Result<Behaviour, String>>,
+    /// Every installed model that was checked, how many there are, and those that went away.
+    scan: Scan,
     /// How well the refusal probe works, once one has been learned.
     guard: Option<GuardInfo>,
     /// The answer forming layer by layer, for one word.
@@ -163,6 +177,7 @@ impl Viewer {
             draft: String::new(),
             origin: None,
             behaviour: None,
+            scan: Scan::default(),
             guard: None,
             guard_source: None,
             certainty: None,
@@ -309,6 +324,25 @@ impl Viewer {
         self.progress = Some(0.0);
         let against = Some(against);
         vec![Request::Behave(Compare { model, against })]
+    }
+
+    /// Checks every installed model. This needs none of them to be open.
+    pub fn check_all(&mut self) -> Vec<Request> {
+        if self.busy() {
+            return Vec::new();
+        }
+        self.doing = Doing::Scanning;
+        self.scan = Scan::default();
+        self.progress = Some(0.0);
+        vec![Request::Scan]
+    }
+
+    pub fn scanning(&self) -> bool {
+        self.doing == Doing::Scanning
+    }
+
+    pub fn scan(&self) -> &Scan {
+        &self.scan
     }
 
     pub fn behaving(&self) -> bool {
@@ -528,6 +562,19 @@ impl Viewer {
             Update::Failed(reason) if self.comparing() => {
                 self.end("The comparison did not work.".into());
                 self.origin = Some(Err(reason));
+            }
+            Update::Checked(one, count) => {
+                self.scan.models.push(*one);
+                self.scan.count = count;
+            }
+            Update::Scanned { gone } => {
+                self.end("Checked every model.".into());
+                self.scan.gone = gone;
+                self.scan.whole = true;
+            }
+            Update::Failed(reason) if self.scanning() => {
+                self.end("The check did not go through.".into());
+                self.scan.trouble = Some(reason);
             }
             Update::Behaviour(found) => {
                 self.end("Asked both. The result is on the page Altered.".into());
@@ -1012,6 +1059,20 @@ mod tests {
         viewer.hear(Update::Failed("offline".into()));
         assert_eq!(viewer.origin(), Some(&Err("offline".into())));
         assert!(viewer.can_ask());
+    }
+
+    #[test]
+    fn a_scan_that_stops_is_not_taken_for_a_whole_one() {
+        let mut viewer = opened();
+        assert_eq!(viewer.check_all(), [Request::Scan]);
+        assert!(viewer.scanning() && viewer.check_all().is_empty());
+        let one = Checked::failed("a", "gone".into());
+        viewer.hear(Update::Checked(Box::new(one.clone()), 2));
+        viewer.hear(Update::Failed("offline".into()));
+        assert!(!viewer.scan().whole && viewer.scan().models == [one]);
+        viewer.check_all();
+        viewer.hear(Update::Scanned { gone: Vec::new() });
+        assert!(viewer.scan().whole && viewer.can_ask());
     }
 
     #[test]

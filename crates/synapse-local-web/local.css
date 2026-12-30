@@ -52,6 +52,15 @@
 .apart b { width: 100%; min-height: 1px; background: var(--soft); border-radius: 1px 1px 0 0; }
 blockquote { margin: 8px 0 0; padding: 10px 14px; max-width: 68ch; background: var(--up); border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* Every model */
+#fleet .play { margin: 12px 0; }
+#scan ul { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; }
+#scan li { padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--up); overflow-wrap: anywhere; }
+#scan li.alarm { border-color: #e24d8b; }
+#scan dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 16px; margin: 8px 0; }
+#scan dt { font-size: 13px; color: var(--soft); }
+#scan dd { margin: 0; }
+
 /* Guardrails */
 #guardrail .play { margin-top: 12px; }
 #guardrail h3 { margin-top: 20px; }

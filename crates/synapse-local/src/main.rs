@@ -16,6 +16,7 @@ mod profile;
 mod record;
 mod removal;
 mod replay;
+mod scan;
 mod server;
 mod shelf;
 mod sign;
@@ -38,7 +39,7 @@ use ollama::Ollama;
 use server::Server;
 use shelf::Shelf;
 use synapse_protocol::intake::{Grade, Intake};
-use synapse_protocol::local::{Held, Origin, Update, Verdict};
+use synapse_protocol::local::{Checked, Held, Origin, Outcome, Update, Verdict};
 
 #[derive(Parser)]
 #[command(about, version)]
@@ -138,6 +139,38 @@ enum Task {
         #[arg(long)]
         attempt: Option<PathBuf>,
     },
+    /// Check every installed model against what is published under its own name: the file, its
+    /// weights, and what Ollama adds to them. Ends with 0 if all of it matches, 3 if something is
+    /// altered, unsafe to open or changed since the last scan, and 4 if something was not settled.
+    Scan {
+        /// Only these.
+        models: Vec<String>,
+        /// Use no network, and compare with this file, made by `pack`.
+        #[arg(long)]
+        pack: Option<PathBuf>,
+        /// The public key that the pack must be signed by.
+        #[arg(long, requires = "pack")]
+        by: Option<String>,
+        /// Compare with the scan kept here, and keep this one in its place.
+        #[arg(long)]
+        since: Option<PathBuf>,
+        /// Scan again after this many minutes, and only tell what changed. Needs --since.
+        #[arg(long, requires = "since", value_parser = clap::value_parser!(u64).range(1..))]
+        every: Option<u64>,
+        /// Print the scan as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Add each comparison to a sealed record at this path.
+        #[arg(long)]
+        record: Option<PathBuf>,
+    },
+    /// Keep what libraries list for some models today, in a small signed file, to scan with where
+    /// there is no network.
+    Pack {
+        file: PathBuf,
+        /// Without any, every installed model.
+        models: Vec<String>,
+    },
     /// Compare a model with a release that people know. Reads the file that Ollama runs to its end
     /// for its checksum, and then a sample of the weights.
     Origin {
@@ -217,6 +250,51 @@ fn half(value: f32) -> u16 {
 fn checksum(held: &Option<Held>) -> Result<String> {
     let sum = held.as_ref().and_then(Held::checksum);
     Ok(sum.context("there is no checksum to record")?.into())
+}
+
+/// Adds a comparison to a sealed record. Gives back its seal.
+fn keep(
+    shelf: &Shelf,
+    path: &std::path::Path,
+    (model, other): (&str, &str),
+    claimed: Option<String>,
+    origin: Origin,
+) -> Result<String> {
+    let side = |name: &str, held: &Option<Held>| -> Result<record::Side> {
+        Ok(record::Side {
+            name: name.into(),
+            // What binds the finding to the weights that were really compared.
+            weights: checksum(held)?,
+        })
+    };
+    let record = record::Record {
+        at: record::now()?,
+        tool: env!("CARGO_PKG_VERSION").into(),
+        engine: llama::RELEASE.into(),
+        suspect: side(model, &origin.file)?,
+        against: side(other, &origin.reference)?,
+        claimed,
+        origin,
+    };
+    record::append(path, record, &sign::Key::kept(&shelf.keys())?)
+}
+
+/// One model of a scan. The names come from Ollama, so they are written to be safe.
+fn scanned(one: &Checked) {
+    let file = one.file.map_or("not checked".into(), |g| g.to_string());
+    println!("{}", one.model.escape_debug());
+    println!(
+        "  file: {file}   weights: {}   what Ollama adds: {}",
+        one.weights, one.around
+    );
+    let since = one.since.iter().flatten().map(|s| format!("Changed: {s}."));
+    let trouble = one
+        .trouble
+        .iter()
+        .map(|t| format!("Could not be checked: {t}."));
+    for line in since.chain(trouble).chain(one.notes.iter().cloned()) {
+        println!("    {}", line.escape_debug());
+    }
 }
 
 /// A comparison in a few lines. Whatever comes from a model is written so that it cannot steer the
@@ -356,6 +434,103 @@ fn main() -> Result<()> {
         }
         ensure!(stop == 0, "{stop} should not be opened");
         return Ok(());
+    }
+    if let Some(Task::Pack { file, mut models }) = args.task {
+        if models.is_empty() {
+            // A model made on this computer is not published anywhere, and does not stop the rest.
+            models = ollama.models()?.into_iter().map(|t| t.name).collect();
+            models.retain(|model| match shelf::listed(model) {
+                Ok(_) => true,
+                Err(error) => {
+                    println!("left out {}: {error:#}", model.escape_debug());
+                    false
+                }
+            });
+        }
+        let key = sign::Key::kept(&shelf.keys())?;
+        let pack = scan::Pack::make(&file, &models, &key)?;
+        println!("{} models kept in {}", pack.models.len(), file.display());
+        println!("signed by {}", key.public());
+        return Ok(());
+    }
+    if let Some(Task::Scan {
+        models,
+        pack,
+        by,
+        since,
+        every,
+        json,
+        record,
+    }) = args.task
+    {
+        // Without a network the engine must be here already, and it is not needed for checksums.
+        let by = by.as_deref().map(sign::public_key).transpose()?;
+        let pack = match &pack {
+            Some(file) => {
+                let (pack, key) = scan::Pack::open(file, by.as_deref())?;
+                eprintln!("comparing with a pack from {}, signed by {key}", pack.at);
+                Some(pack)
+            }
+            None => None,
+        };
+        if pack.is_none() {
+            shelf.fetch_engine(&mut |_| Ok(()))?;
+        }
+        let llama = match &pack {
+            Some(_) => None,
+            None => Some(Llama::load(&shelf.engine())?),
+        };
+        loop {
+            let before = match &since {
+                Some(file) => scan::Scan::load(file)?,
+                None => None,
+            };
+            let done = scan::scan(
+                &shelf,
+                &ollama,
+                llama.as_ref(),
+                &models,
+                pack.as_ref(),
+                before.as_ref(),
+                &mut |one, origin| {
+                    let quiet = every.is_some() && before.is_some();
+                    if !json && (!quiet || one.outcome() == Outcome::Alarm) {
+                        scanned(one);
+                    }
+                    if let (Some(path), Some(origin)) = (&record, origin) {
+                        let both = (one.model.as_str(), one.model.as_str());
+                        keep(&shelf, path, both, None, origin.clone())?;
+                    }
+                    Ok(())
+                },
+            )?;
+            if let Some(file) = &since {
+                done.save(file)?;
+            }
+            let outcome = done.outcome();
+            if json {
+                println!("{}", serde_json::to_string(&done)?);
+            } else {
+                for name in &done.gone {
+                    println!("{}\n    It is not there any more.", name.escape_debug());
+                }
+                println!(
+                    "{} models at {}: {}",
+                    done.models.len(),
+                    done.at,
+                    match outcome {
+                        Outcome::AllMatch => "all of it matches what is published",
+                        Outcome::Unsettled => "nothing is altered, but not everything was settled",
+                        Outcome::Alarm => "something needs a look",
+                    }
+                );
+            }
+            std::io::stdout().flush()?;
+            let Some(minutes) = every else {
+                std::process::exit(outcome.code());
+            };
+            std::thread::sleep(std::time::Duration::from_secs(minutes * 60));
+        }
     }
     if let Some(Task::Check { models }) = args.task {
         for model in models {
@@ -826,26 +1001,7 @@ fn main() -> Result<()> {
         }
         if let Some(path) = record {
             let other = against.as_deref().unwrap_or(&model);
-            let kept = record::append(
-                &path,
-                record::Record {
-                    at: record::now()?,
-                    tool: env!("CARGO_PKG_VERSION").into(),
-                    engine: llama::RELEASE.into(),
-                    // What binds the finding to the weights that were really compared.
-                    suspect: record::Side {
-                        name: model.clone(),
-                        weights: checksum(&origin.file)?,
-                    },
-                    against: record::Side {
-                        name: other.into(),
-                        weights: checksum(&origin.reference)?,
-                    },
-                    claimed,
-                    origin,
-                },
-                &sign::Key::kept(&shelf.keys())?,
-            )?;
+            let kept = keep(&shelf, &path, (&model, other), claimed, origin)?;
             // Never among the JSON.
             eprintln!("  recorded, sealed {}", &kept[..16]);
         }

@@ -3,6 +3,7 @@
 mod certainty;
 mod client;
 mod evidence;
+mod fleet;
 mod guard;
 mod lens;
 mod nav;
@@ -24,6 +25,7 @@ use synapse_protocol::local::{Readiness, Unit};
 use certainty::Knows;
 use client::Scope;
 use evidence::Gathered;
+use fleet::Fleet;
 use guard::Guardrail;
 use lens::Layers;
 use nav::{Page, Rail, leads_to, shown, wanted};
@@ -301,11 +303,12 @@ fn App() -> impl IntoView {
                 <div class="page" hidden=away(Page::Altered)><Altered scope anatomy=anatomy.clone()/></div>
                 <div class="page" hidden=away(Page::Real)><WhatIsReal anatomy/></div>
             })}
+            <div class="page" hidden=away(Page::All)><Fleet scope/></div>
             <div class="page" hidden=away(Page::Gathered)><Gathered/></div>
             <p
                 class="soft"
                 id="unopened"
-                hidden=move || anatomy.get().is_some() || matches!(page.get(), Page::Scope | Page::Gathered)
+                hidden=move || anatomy.get().is_some() || matches!(page.get(), Page::Scope | Page::All | Page::Gathered)
             >
                 "This page needs a model. It fills in once one is open."
             </p>

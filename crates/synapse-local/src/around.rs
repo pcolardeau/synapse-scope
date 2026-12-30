@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use synapse_protocol::local::Difference;
 
@@ -12,7 +13,7 @@ use synapse_protocol::local::Difference;
 const LONGEST: usize = 4000;
 
 /// Where Ollama takes the layout of a chat from.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub enum Layout {
     /// From this template.
     Template(String),
@@ -25,7 +26,7 @@ pub enum Layout {
     Unknown,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Packed {
     pub layout: Layout,
     /// Names of the code in Ollama that lays out a chat and reads the reply.

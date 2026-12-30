@@ -83,21 +83,44 @@ impl Key {
     }
 
     pub fn sign(&self, record: usize, seal: &str) -> Signed {
-        let signature = self.0.sign(text(record, seal).as_bytes());
+        let Mark { key, signature } = self.mark(&text(record, seal));
         Signed {
             record,
-            key: self.public(),
-            signature: hex(&signature.to_bytes()),
+            key,
+            signature,
         }
+    }
+
+    pub fn mark(&self, text: &str) -> Mark {
+        Mark {
+            key: self.public(),
+            signature: hex(&self.0.sign(text.as_bytes()).to_bytes()),
+        }
+    }
+}
+
+/// The signature of a short text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub key: String,
+    pub signature: String,
+}
+
+impl Mark {
+    pub fn holds(&self, text: &str) -> bool {
+        let key = unhex(&self.key).and_then(|k| VerifyingKey::from_bytes(&k).ok());
+        let signature = unhex(&self.signature).map(|s| Signature::from_bytes(&s));
+        (key.zip(signature)).is_some_and(|(k, s)| k.verify_strict(text.as_bytes(), &s).is_ok())
     }
 }
 
 impl Signed {
     pub fn holds(&self, seal: &str) -> bool {
-        let key = unhex(&self.key).and_then(|k| VerifyingKey::from_bytes(&k).ok());
-        let signature = unhex(&self.signature).map(|s| Signature::from_bytes(&s));
-        let text = text(self.record, seal);
-        (key.zip(signature)).is_some_and(|(k, s)| k.verify_strict(text.as_bytes(), &s).is_ok())
+        let mark = Mark {
+            key: self.key.clone(),
+            signature: self.signature.clone(),
+        };
+        mark.holds(&text(self.record, seal))
     }
 }
 

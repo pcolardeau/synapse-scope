@@ -2,7 +2,9 @@
 
 pub mod intake;
 pub mod local;
+pub mod scan;
 pub mod verdict;
+pub mod words;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PacketError {

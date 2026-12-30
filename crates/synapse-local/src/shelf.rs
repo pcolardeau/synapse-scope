@@ -266,6 +266,47 @@ impl Shelf {
         Ok(origin)
     }
 
+    /// Compares a model with what was listed for it, without any network. Its weights are only known
+    /// by their checksum then.
+    pub fn origin_of_listed(
+        &self,
+        model: &str,
+        card: &Card,
+        listed: Option<&Listed>,
+    ) -> Result<Origin> {
+        let listed = listed.context("the pack does not have this model")?;
+        let mut suspect = match File::open(&card.path) {
+            Ok(_) => held(Source::Ollama, &card.path, &mut |_| Ok(()))?,
+            Err(_) => Held {
+                source: Source::Ollama,
+                listed: None,
+                read: None,
+            },
+        };
+        suspect.listed = Some(card.file.clone());
+        let same = suspect.checksum() == Some(listed.weights.as_str());
+        Ok(Origin {
+            against: model.into(),
+            finding: match (same, &suspect.read) {
+                (true, Some(_)) => Finding::Exact,
+                (true, None) => Finding::Listed,
+                (false, _) => Finding::AnotherFile,
+            },
+            around: Some(around::compare(&own_packed(card)?, &listed.packed)),
+            intake: match suspect.read {
+                Some(_) => Some(intake::file(&card.path)?),
+                None => None,
+            },
+            file: Some(suspect),
+            reference: Some(Held {
+                source: Source::Library,
+                listed: Some(listed.weights.clone()),
+                read: None,
+            }),
+            ..Origin::default()
+        })
+    }
+
     pub fn load(&self, digest: &str) -> Result<Lesson> {
         Lesson::from_bytes(&fs::read(self.lesson_file(digest))?)
     }
@@ -365,6 +406,29 @@ fn own_packed(card: &Card) -> Result<Packed> {
         packed.parts.entry((*what).into()).or_default().insert(sum);
     }
     Ok(packed)
+}
+
+/// What a library lists for one model, without its weights.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct Listed {
+    pub weights: String,
+    pub packed: Packed,
+}
+
+pub fn listed(model: &str) -> Result<Listed> {
+    let listing = Listing::find(model)?;
+    Ok(Listed {
+        packed: listing.packed()?,
+        weights: listing.weights,
+    })
+}
+
+impl Card {
+    /// A checksum over everything that Ollama adds to the weights.
+    pub fn packed_sum(&self) -> Result<String> {
+        let packed = serde_json::to_vec(&own_packed(self)?)?;
+        Ok(hex(&Sha256::digest(packed)))
+    }
 }
 
 /// Everything a library lists under one name.

@@ -5,6 +5,7 @@ use synapse_core::{Area, FrameRole};
 
 use crate::PacketError;
 pub use crate::intake::{Grade, Intake, Remark};
+pub use crate::scan::{Checked, Outcome};
 pub use crate::verdict::{Acts, Behaviour, Verdict};
 
 /// What one dot stands for.
@@ -178,6 +179,8 @@ pub enum Finding {
     /// It is built differently, or has nothing in common with the other.
     #[default]
     Unrelated,
+    /// It is another file than the one that is listed, and nothing more could be compared.
+    AnotherFile,
     /// The same checksum is listed for both, but the contents were not read here to confirm it.
     Listed,
 }
@@ -465,6 +468,12 @@ pub enum Update {
         cut: bool,
     },
     Origin(Box<Origin>),
+    /// One of all the installed models was checked, and how many there are.
+    Checked(Box<Checked>, u32),
+    /// All of them were. What went away since the last time.
+    Scanned {
+        gone: Vec<String>,
+    },
     /// How it acts beside another model.
     Behaviour(Box<Behaviour>),
     /// What each layer would have said for one word.

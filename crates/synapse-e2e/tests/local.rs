@@ -13,7 +13,7 @@ use synapse_protocol::local::{
     Source, Step, Swap, Unit, Update, write,
 };
 
-use synapse_protocol::local::{Grade, Intake, Remark};
+use synapse_protocol::local::{Checked, Grade, Intake, Remark, Verdict};
 
 const SOON: Duration = Duration::from_secs(60);
 const LAYERS: usize = 3;
@@ -211,6 +211,27 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                     }]),
                     ..Origin::default()
                 })),
+            ])?,
+        ),
+        (
+            "api/scan",
+            stream(&[
+                Update::Checked(
+                    Box::new(Checked {
+                        file: Some(Grade::WellFormed),
+                        weights: Verdict::Matches,
+                        around: Verdict::Altered,
+                        notes: vec!["Different: the hidden <b>instructions</b>.".into()],
+                        since: Some(vec!["its weights are another file".into()]),
+                        trouble: None,
+                        ..Checked::failed("small:1b", String::new())
+                    }),
+                    2,
+                ),
+                Update::Checked(Box::new(Checked::failed("other:2b", "offline".into())), 2),
+                Update::Scanned {
+                    gone: vec!["old:1b".into()],
+                },
             ])?,
         ),
         (
@@ -437,6 +458,18 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     );
     ensure!(page.text("#beside")?.contains("Both point the same way"));
     ensure!(page.text("#acts")?.contains("20% of the harmful questions"));
+    // Every installed model at once.
+    page.click("#to-all")?;
+    page.click("#checkall")?;
+    page.wait("document.querySelector('#scansum') !== null", SOON)?;
+    ensure!(
+        page.text("#scansum")?
+            .contains("1 of 2 need a look. 1 went away")
+    );
+    let scan = page.text("#scan")?;
+    ensure!(scan.contains("the hidden <b>instructions</b>"), "{scan}");
+    ensure!(scan.contains("could not be checked: offline"), "{scan}");
+    ensure!(page.eval("document.querySelectorAll('#scan .alarm').length")? == 1);
     // Asking the same question five times over, and what held.
     page.click("#to-certainty")?;
     page.press("#knowq", "Who built it?")?;

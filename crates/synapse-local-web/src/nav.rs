@@ -16,18 +16,20 @@ pub enum Page {
     Biased,
     Guardrail,
     Altered,
+    All,
     Gathered,
     Real,
 }
 
 impl Page {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Scope,
         Self::Layers,
         Self::Knows,
         Self::Biased,
         Self::Guardrail,
         Self::Altered,
+        Self::All,
         Self::Gathered,
         Self::Real,
     ];
@@ -40,6 +42,7 @@ impl Page {
             Self::Biased => "bias",
             Self::Guardrail => "guardrail",
             Self::Altered => "altered",
+            Self::All => "all",
             Self::Gathered => "crawl",
             Self::Real => "real",
         }
@@ -53,6 +56,7 @@ impl Page {
             Self::Biased => "Bias",
             Self::Guardrail => "Guardrail",
             Self::Altered => "Altered?",
+            Self::All => "All models",
             Self::Gathered => "Crawl",
             Self::Real => "What\u{2019}s real",
         }
@@ -73,6 +77,7 @@ impl Page {
             Self::Altered => {
                 "M12 11v3a12 12 0 0 1-1.5 6M8 20a14 14 0 0 0 1-6v-3a3 3 0 0 1 6 0v3c0 2-.2 4-.8 6M5 17a16 16 0 0 0 .5-4v-2a6.5 6.5 0 0 1 13 0v3c0 1.2-.1 2.4-.3 3.5"
             }
+            Self::All => "M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM14 16l2 2 4-4",
             Self::Gathered => "M4 20V10M10 20V4M16 20v-8M21 20H3",
             Self::Real => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 11v5.500M12 7.500v.1",
         }

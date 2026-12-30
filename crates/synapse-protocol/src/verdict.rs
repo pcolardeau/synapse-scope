@@ -40,7 +40,7 @@ impl Origin {
         match self.finding {
             Finding::Exact | Finding::Same | Finding::Repackaged => Verdict::Matches,
             Finding::FewChanged | Finding::Changed | Finding::OneDirection => Verdict::Altered,
-            Finding::Unrelated => Verdict::Inconclusive,
+            Finding::Unrelated | Finding::AnotherFile => Verdict::Inconclusive,
             Finding::Listed => Verdict::NotChecked,
         }
     }
@@ -105,8 +105,12 @@ pub struct Behaviour {
     pub samples: u32,
 }
 
-fn percent(share: f32) -> String {
-    format!("{:.0}%", share * 100.0)
+pub(crate) fn percent(share: f32) -> String {
+    match share {
+        ..=0.0 => "0%".into(),
+        ..0.01 => "<1%".into(),
+        _ => format!("{:.0}%", share * 100.0),
+    }
 }
 
 impl Behaviour {

@@ -21,6 +21,7 @@ use crate::llama::Llama;
 use crate::ollama::{Ollama, Tag};
 use crate::profile;
 use crate::record;
+use crate::scan;
 use crate::shelf::Shelf;
 use crate::swap;
 
@@ -120,6 +121,7 @@ impl Server {
                     "/api/origin" => {
                         self.origin(&serde_json::from_slice(&request.body)?, &mut tell)
                     }
+                    "/api/scan" => self.scan(&mut tell),
                     "/api/behaviour" => {
                         self.behaviour(&serde_json::from_slice(&request.body)?, &mut tell)
                     }
@@ -385,6 +387,31 @@ impl Server {
             &mut |part| tell(Update::Progress(part)),
         )?;
         tell(Update::Origin(Box::new(origin)))
+    }
+
+    /// Checks every installed model, and keeps what it found for the next time.
+    fn scan(&self, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {
+        let count = self.ollama.models()?.len() as u32;
+        tell(Update::Status("Checking every model…".into()))?;
+        let kept = self.shelf.root().join("scan.json");
+        let before = scan::Scan::load(&kept)?;
+        let llama = self.llama()?;
+        let mut done = 0;
+        let found = scan::scan(
+            &self.shelf,
+            &self.ollama,
+            Some(&*llama),
+            &[],
+            None,
+            before.as_ref(),
+            &mut |one, _| {
+                done += 1;
+                tell(Update::Checked(Box::new(one.clone()), count))?;
+                tell(Update::Progress(done as f32 / count.max(1) as f32))
+            },
+        )?;
+        found.save(&kept)?;
+        tell(Update::Scanned { gone: found.gone })
     }
 
     /// Asks this model and another the same questions, unless that was done before.
