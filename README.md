@@ -239,12 +239,50 @@ of them Hermes 3 3B, were not confirmed.
   "abliterated". As above, passing is not evidence that a model is unaltered.
 - **Only two false alarms put the second step to the test.** That it cleared both is a good sign,
   and no more than that.
-- **Some uploads are the same edit, packed again**, so 35 is not 35 separate edits.
+- **Some uploads are the same edit, packed again.** Counted once each, 23 of 44 separate edits are
+  confirmed. The true share could be anywhere from 37% to 68%. None of 42 separate plain packings
+  was flagged, which still allows for up to 8% false alarms.
 - Three models whose layers agree are not confirmed. They may mix an edit with training.
 - **The sample is random**, so how many layers agree can change a little from one run to the next.
   60 of these pairs were compared again with the finished program, and every verdict was the same.
 
-`research/layerwise.py` and `research/gone.py` are the experiments behind it.
+`research/layerwise.py` and `research/gone.py` are the experiments behind it, and `research/score.py`
+does the counting.
+
+### Altered on purpose
+
+A publisher's word is weak evidence, so `research/bench.py` alters real weights in known ways and
+asks version 1.6.0 what it sees. It takes the two kinds of block that write into the shared stream,
+from 20 layers of Granite 4.2 3B, and rounds them as publishers do. The directions it takes out are
+of harmless topics, such as numbers against places. Each case was tried with three of them.
+
+| What was done | One direction (first look) | Taken out (second look) |
+|---|---|---|
+| Removed everywhere, or in the middle layers | 6 of 6 | **6 of 6** |
+| Removed in 6 or in 3 of 20 layers | 0 of 6 | **6 of 6** |
+| Half removed, or overdone by half | 6 of 6 | **6 of 6** |
+| Its own direction in each layer | 3 of 3 | **3 of 3** |
+| Removed, with rows or columns kept at their size | 6 of 6 | **6 of 6** |
+| Removed, then lightly trained | 3 of 3 | **3 of 3** |
+| 2 or 4 directions at once | 4 of 6 | 3 of 6 |
+| A quarter removed | 3 of 3 | 0 of 3 |
+| Strength differs by layer and by block | 0 of 3 | 0 of 3 |
+| Removed in 2 layers, in one kind of block only, or a different direction in each kind | 0 of 12 | 0 of 12 |
+| *Nothing removed:* packed again, or trained | 0 of 9 | **0 of 9** |
+| *Nothing removed:* trained towards one topic, or one topic made stronger | **6 of 6, wrongly** | **0 of 6** |
+
+- **The first look can be wrong.** It sees that a change runs along one direction, not whether
+  something was taken out or put in. Where the second look read layers and does not confirm a
+  removal, do not read **One direction** as removed refusals.
+- **The last misses are how the check is built.** It needs both kinds of block, in three layers,
+  changed the same way.
+- **This is one model**, with made-up training, and three directions are few. It shows which kinds of
+  edit are seen, not how often they are found in the wild.
+
+`research/held-out.jsonl` names 40 altered uploads and 22 plain pairs that nobody here had measured
+when it was written. They are for one final test, once the next version's limits are fixed. It leans
+towards Gemma, Llama and Mistral, and in a few pairs the publisher names a base that was trained
+further before it was altered.
 
 ## Keeping a record
 
