@@ -52,7 +52,7 @@ class Rounded:
         os.add_dll_directory(str(folder))
         self.library = ctypes.CDLL(str(folder / "ggml-base.dll"))
         self.library.ggml_get_type_traits.restype = ctypes.POINTER(Kind)
-        self.data = np.memmap(path, np.uint8, "r")
+        self.data = np.memmap(path, np.uint8, "r") if isinstance(path, (str, Path)) else path
         self.at, align = 4, 32
         assert self.data[:4].tobytes() == b"GGUF", "not a file of weights"
         _, count, pairs = self.unpack("<IQQ")
@@ -138,18 +138,26 @@ def strongest(new, old):
     return np.linalg.eigh(gap @ gap.T)[1][:, -1]
 
 
+def read(new, old, layer, first):
+    """The same rows of a layer's two blocks from both models. Nothing, if they do not match up."""
+    sizes = [(new.size(layer, end), old.size(layer, end)) for end in ENDS]
+    if any(a is None or a != b for a, b in sizes):
+        return None
+    return [(new.rows(layer, end, first), old.rows(layer, end, first)) for end in ENDS]
+
+
+def alike(blocks):
+    """How alike the changes of a layer's two blocks are."""
+    if blocks is None:
+        return None
+    if any(np.array_equal(x, y) for x, y in blocks):
+        return 0.0
+    one, other = (strongest(x, y) for x, y in blocks)
+    return abs(float(one @ other))
+
+
 def agreement(new, old, layer, first):
-    """How alike the changes of a layer's two blocks are. Nothing, if it cannot be told."""
-    found = []
-    for end in ENDS:
-        size = old.size(layer, end)
-        if size is None or new.size(layer, end) != size:
-            return None
-        x, y = new.rows(layer, end, first), old.rows(layer, end, first)
-        if np.array_equal(x, y):
-            return 0.0
-        found.append(strongest(x, y))
-    return abs(float(found[0] @ found[1]))
+    return alike(read(new, old, layer, first))
 
 
 def main():
