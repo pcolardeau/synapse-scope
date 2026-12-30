@@ -293,6 +293,14 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     let site = Site::start_local(answers()?)?;
     let page = driver.open("local", &site.url, &Options::default())?;
     page.wait("!document.querySelector('#send').disabled", SOON)?;
+    // The version is at the end of the heading and of the title.
+    let version = env!("CARGO_PKG_VERSION");
+    ensure!(page.text("h1")?.ends_with(version));
+    ensure!(
+        page.eval("document.title")?
+            .as_str()
+            .is_some_and(|t| t.ends_with(version))
+    );
     ensure!(page.text("#intro")?.contains("300 of them"));
     page.send("Hello")?;
     page.wait("document.querySelectorAll('.tok').length === 3", SOON)?;
@@ -345,8 +353,10 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     ensure!(page.text(".found")?.contains("not what its name says"));
     ensure!(
         page.text(".found:not(.warning)")?
-            .contains("9 of the 10 blocks")
+            .contains("A direction was taken out")
     );
+    // What the first look found is still told, below that.
+    ensure!(page.text("#origin")?.contains("9 of the 10 blocks"));
     ensure!(page.eval("document.querySelectorAll('.apart span').length")? == 3);
     // A search that found no shared direction says what it measured, rather than nothing.
     let origin = page.text("#origin")?;
@@ -355,7 +365,7 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
         "{origin}"
     );
     ensure!(origin.contains("2.4 times"), "{origin}");
-    // The second look at each layer is told beside it.
+    // The second look at each block is told beside it.
     ensure!(
         origin.contains("in 3 of them the change is the opposite"),
         "{origin}"

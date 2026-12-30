@@ -267,7 +267,7 @@ fn App() -> impl IntoView {
             <div class="top">
                 <header>
                     <Logo/>
-                    <h1>"Inside your own models"</h1>
+                    <h1>"Inside your own models " <span class="version">{VERSION}</span></h1>
                     <p class="soft" id="intro">{intro}</p>
                     <ModelPicker scope/>
                 </header>
@@ -314,7 +314,12 @@ fn App() -> impl IntoView {
     }
 }
 
+/// The version of this program. The page is built together with it.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 fn main() {
+    let page = document();
+    page.set_title(&format!("{} {VERSION}", page.title()));
     leptos::mount::mount_to_body(App);
 }
 
