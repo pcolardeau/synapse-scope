@@ -458,6 +458,10 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     page.click("#to-scope")?;
     page.wait("document.querySelector('#gl').width > 300", SOON)?;
     ensure!(page.eval("document.querySelectorAll('.tok').length")? == 3);
+    // The readings are below the map, and a button leads there.
+    page.click("#more")?;
+    page.wait("scrollY > 100", SOON)?;
+    page.eval("scrollTo(0, 0)")?;
     // Without the chat, the map is wider.
     let width = "document.querySelector('#stage').clientWidth";
     let beside = page.eval(width)?.as_f64();

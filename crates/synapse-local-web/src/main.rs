@@ -265,7 +265,20 @@ fn App() -> impl IntoView {
                         <Composer scope/>
                     </section>
                 </div>
-                <p class="soft small" id="intro">{intro}</p>
+                <div class="under">
+                    <p class="soft small" id="intro">{intro}</p>
+                    <button
+                        id="more"
+                        hidden=move || quiet.get()
+                        on:click=move |_| {
+                            if let Some(readings) = document().get_element_by_id("response") {
+                                readings.scroll_into_view();
+                            }
+                        }
+                    >
+                        "Readings below ↓"
+                    </button>
+                </div>
                 {move || anatomy.get().map(|anatomy| view! {
                     <div class="measured" hidden=move || quiet.get()>
                         <TheResponse scope/>
