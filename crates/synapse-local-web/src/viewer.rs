@@ -498,7 +498,7 @@ impl Viewer {
             }
             Update::Origin(origin) => {
                 self.end("Compared. The result is further down.".into());
-                self.origin = Some(Ok(origin));
+                self.origin = Some(Ok(*origin));
             }
             Update::Failed(reason) if self.comparing() => {
                 self.end("The comparison did not work.".into());
@@ -972,7 +972,7 @@ mod tests {
         // One thing at a time.
         assert!(viewer.compare(None).is_empty() && viewer.ask("hi".into()).is_empty());
         viewer.hear(Update::Progress(0.5));
-        viewer.hear(Update::Origin(Origin::default()));
+        viewer.hear(Update::Origin(Box::default()));
         assert!(viewer.can_ask() && viewer.origin().unwrap().is_ok());
         viewer.compare(None);
         assert!(viewer.origin().is_none());

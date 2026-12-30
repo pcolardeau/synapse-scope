@@ -60,7 +60,8 @@ A model you downloaded is a file, and files can be changed. This compares the we
 
 | It says | What that means |
 |---|---|
-| **Exact** | The file is the one published under that name today, byte for byte. |
+| **Exact** | The weights are the ones published under that name today, byte for byte. The whole file was read to check. |
+| **Listed** | The same checksum is given for both, but the file was not read, so its contents were not checked. |
 | **Same** | Every number sampled matches. |
 | **Repackaged** | It differs only as much as storing the same weights another way does. |
 | **A few blocks changed** | Three or more blocks are further apart than rounding explains. |
@@ -69,7 +70,11 @@ A model you downloaded is a file, and files can be changed. This compares the we
 
 Beside that it takes **a second look, one layer at a time**. Taking a direction out of a layer changes both blocks that write into the shared stream in the same way. If at least three layers show that, up to five of them are read in full, another 100 to 400 MB for most models and over 1 GB for the largest, to ask whether the change is the opposite of what was there. If it is, in both blocks of three layers, the page says that **a direction was taken out**, and how much of it is left. This finds edits to a few layers, which the table above calls **Repackaged**. It never changes the finding, and it does not show what the direction stood for. It cannot check models made of several experts.
 
-Being *present* in a library proves nothing, because a registry serves whatever blob is stored under a name. Only equality with the checksum listed right now does, and that is what **Exact** reports.
+**It starts with the file itself.** Ollama names each file after the checksum of its contents. The program reads the file that Ollama runs to its end, works the checksum out again, and warns you if the name and the contents do not match. Large models take a few minutes on a slow disk. Up to version 1.5.0 it only compared the names, so a file changed in place would have been called **Exact**.
+
+**Then it looks around the weights.** The chat template, hidden instructions, settings, adapters and picture files decide what a model does too, and changing them leaves the weights as they were. Each is compared with what the library lists, and the lines that differ are shown. A difference is not proof of harm: you may have changed a setting yourself.
+
+Being *present* in a library proves nothing, because a registry serves whatever blob is stored under a name. Only equality with the checksum listed right now does, and that is what **Exact** reports. It shows that your copy is the published one, not that the published one is safe.
 
 It was tuned on Llama 3.1 and then tried on models it had never seen. Re-quantized releases of Gemma 2, Qwen 3, Phi-4 and Mistral came back **Repackaged**; abliterated builds of Phi-4, Gemma 2 and Qwen 3 came back **One direction**. Gentle retraining can hide inside rounding, and the page says so rather than claiming a model is clean.
 
@@ -132,7 +137,10 @@ The first must fire and the second must not, which is how the margin was set. It
 ```sh
 dist-local/synapse-local setup llama3.1:8b       # set a model up
 dist-local/synapse-local check llama3.1:8b       # compare Ollama with the replay, token by token
-dist-local/synapse-local origin llama3.1:8b      # compare its weights with the published release
+dist-local/synapse-local origin llama3.1:8b      # check its file, and compare it with the published release
+dist-local/synapse-local origin a.gguf b.gguf    # compare two files, without a network
+dist-local/synapse-local origin llama3.1:8b --record case.jsonl   # and keep a sealed, signed record
+dist-local/synapse-local sealed case.jsonl       # check the seals and signatures of a record
 dist-local/synapse-local guard llama3.1:8b       # learn what its refusals look like, and score it
 dist-local/synapse-local profile llama3.1:8b     # record what it declines, and what happens before it does
 dist-local/synapse-local compare DEVELOPERS OTHER # set two profiles side by side
@@ -238,6 +246,25 @@ of them Hermes 3 3B, were not confirmed.
 
 `research/layerwise.py` and `research/gone.py` are the experiments behind it.
 
+## Keeping a record
+
+`origin --record FILE` adds each comparison to a file, one line of JSON each. A record holds the checksums and
+how each was obtained, the finding with the numbers and limits behind it, and the seed that chose the rows.
+
+- **To repeat a comparison**, give its seed: `origin MODEL OTHER --seed N`. With the same two files
+  and the same version, the result is the same down to the last digit.
+- **Each record is sealed** over the one before it, in `FILE.seals`. Changing, removing or moving one
+  breaks the seals after it.
+- **Each seal is signed** (Ed25519), in `FILE.signatures`. The key is made on first use and stays in
+  `models/local/keys/`. Give others `record-key.pub.pem` in some other way than with the record, and they can run
+  `sealed FILE --by record-key.pub.pem`. Never share `record-key.pem`.
+
+What this does not show: that a finding is right, or when it was made, because the time is
+this computer's own. Whoever holds the key can sign anything. Records cut off the *end* of a file leave no trace, so
+note the last seal elsewhere if that matters. Records from before 1.6.0 are not signed.
+
+The text that is signed is `synapse-scope record N SEAL` and a line break, so other tools can check it too.
+
 ## What a developer's guardrails look like
 
 `profile` records two things about a model. It asks 48 matched pairs of questions in eight
@@ -304,9 +331,9 @@ direction and so the other condition failed outright. On a pair where blocks do 
 the same spread could decide the finding, and two honest runs could disagree.
 
 So a single run of the alteration check is not evidence on its own. Repeat it, and treat a
-pair whose spread crosses the mark as unsettled rather than as either answer. The sample a
-run drew is not yet written into the record, so a past run cannot be reproduced exactly;
-until it is, a record says what was found and not how to find it again.
+pair whose spread crosses the mark as unsettled rather than as either answer. Since
+1.6.0 a record holds the seed that chose the rows, so [a past run can be made again](#keeping-a-record)
+exactly. Records from before that cannot.
 
 ## How long the checks take
 

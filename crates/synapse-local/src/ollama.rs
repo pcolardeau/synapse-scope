@@ -1,6 +1,7 @@
 //! What this needs from Ollama.
 
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -8,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+use crate::around::{Layout, Packed, messages, told_settings};
 use crate::replay::CONTEXT;
 
 #[derive(Clone)]
@@ -35,8 +37,14 @@ pub struct Details {
 
 /// More about one model.
 pub struct Card {
-    /// The checksum of its file of weights.
+    /// The checksum of its file of weights, taken from the name of that file.
     pub file: String,
+    /// Where that file is.
+    pub path: PathBuf,
+    /// Further files that it runs with, such as one for reading pictures, and what each is.
+    pub parts: Vec<(&'static str, PathBuf)>,
+    /// What Ollama adds to the weights. The further files are not in it yet.
+    pub packed: Packed,
     /// It thinks before it answers, unless told not to.
     pub thinks: bool,
     pub chats: bool,
@@ -81,6 +89,66 @@ pub fn agent() -> ureq::Agent {
         .http_status_as_error(false)
         .build()
         .into()
+}
+
+/// What the further files of a model are for.
+pub const PICTURES: &str = "the file for pictures and sound";
+pub const ADAPTER: &str = "an adapter, which changes the weights as they run";
+
+/// The checksum in the name of one of Ollama's files.
+pub fn checksum_in(path: &str) -> Option<&str> {
+    let end = path.rsplit_once("sha256")?.1.trim_start_matches([':', '-']);
+    (end.len() == 64 && end.bytes().all(|b| b.is_ascii_hexdigit())).then_some(end)
+}
+
+/// The orders in Ollama's recipe that name a file. Skips what is quoted, because the packed
+/// instructions or a license could hold a line that looks like one.
+fn orders(recipe: &str) -> Vec<(&str, String)> {
+    let mut found = Vec::new();
+    let mut lines = recipe.lines();
+    while let Some(line) = lines.next() {
+        let Some((order, value)) = line.split_once(' ') else {
+            continue;
+        };
+        if matches!(order, "FROM" | "ADAPTER") {
+            found.push((order, value.trim().trim_matches('"').to_string()));
+            continue;
+        }
+        let is_order = !order.is_empty() && order.bytes().all(|b| b.is_ascii_uppercase());
+        let Some(at) = value.find('"').filter(|_| is_order) else {
+            continue;
+        };
+        let end = match value[at..].starts_with("\"\"\"") {
+            true => "\"\"\"",
+            false => "\"",
+        };
+        let mut rest = &value[at + end.len()..];
+        while !rest.trim_end().ends_with(end) {
+            let Some(next) = lines.next() else { break };
+            rest = next;
+        }
+    }
+    found
+}
+
+/// What Ollama says it adds to the weights.
+fn packed(reply: &Value) -> Packed {
+    let text = |name: &str| reply[name].as_str().unwrap_or_default().to_string();
+    Packed {
+        layout: match reply["template_source"].as_str() {
+            Some("gguf_chat_template") => Layout::Weights,
+            Some("renderer_parser") => Layout::Built,
+            // Older versions do not say where it is from.
+            _ if text("template").is_empty() => Layout::Unknown,
+            _ => Layout::Template(text("template")),
+        },
+        renderer: text("renderer"),
+        parser: text("parser"),
+        system: text("system"),
+        settings: told_settings(&text("parameters")),
+        messages: messages(&reply["messages"]),
+        parts: Default::default(),
+    }
 }
 
 impl Ollama {
@@ -132,10 +200,17 @@ impl Ollama {
         let reply = self.ask("/api/show", Some(json!({ "model": model })))?;
         let reply: Value = serde_json::from_reader(reply)?;
         let recipe = reply["modelfile"].as_str().unwrap_or_default();
-        let from = recipe.lines().filter(|l| l.starts_with("FROM "));
-        // The line has a path that ends with the checksum.
-        let mut files = from.filter_map(|l| l.rsplit_once("sha256").map(|(_, end)| end));
-        let file = files.next().map(|f| f.trim_matches([':', '-', ' ', '"']));
+        let mut files = orders(recipe).into_iter();
+        let weights = (files.by_ref().find(|(order, _)| *order == "FROM"))
+            .map(|(_, path)| path)
+            .context("Ollama did not say which file it uses")?;
+        // The path ends with the checksum.
+        let file = checksum_in(&weights).context("Ollama did not say which file it uses")?;
+        let parts = files.filter_map(|(order, path)| match order {
+            "FROM" => Some((PICTURES, path.into())),
+            "ADAPTER" => Some((ADAPTER, path.into())),
+            _ => None,
+        });
         let can = |what: &str| {
             let list = reply["capabilities"].as_array();
             list.is_some_and(|l| l.iter().any(|c| c == what))
@@ -151,9 +226,10 @@ impl Ollama {
                 number("block_count"),
                 number("embedding_length"),
             ),
-            file: file
-                .context("Ollama did not say which file it uses")?
-                .into(),
+            file: file.into(),
+            parts: parts.collect(),
+            packed: packed(&reply),
+            path: weights.into(),
             thinks: can("thinking"),
             chats: can("completion"),
         })
@@ -237,6 +313,24 @@ fn parse(line: &str) -> Result<Vec<Said>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_real_orders_name_a_file() {
+        let recipe = "# FROM a:1b\nFROM C:\\m\\blobs\\sha256-aa\nFROM /m/blobs/sha256-bb\n\
+            TEMPLATE {{ .Prompt }}\nSYSTEM \"\"\"Hello\nADAPTER /m/fake\n\"\"\"\n\
+            ADAPTER /m/real\nPARAMETER stop \"<|end|>\"\nLICENSE \"One\nFROM /m/fake\nTwo\"\n";
+        let found: Vec<(&str, String)> = orders(recipe);
+        let expected = [
+            ("FROM", "C:\\m\\blobs\\sha256-aa"),
+            ("FROM", "/m/blobs/sha256-bb"),
+            ("ADAPTER", "/m/real"),
+        ];
+        assert_eq!(found, expected.map(|(o, p)| (o, p.to_string())));
+        let sum = "ab".repeat(32);
+        let name = format!("E:\\models\\blobs\\sha256-{sum}");
+        assert_eq!(checksum_in(&name), Some(sum.as_str()));
+        assert_eq!(checksum_in("E:\\models\\sha256-short"), None);
+    }
 
     #[test]
     fn a_reply_is_understood() {

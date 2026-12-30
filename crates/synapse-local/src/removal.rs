@@ -33,6 +33,13 @@ const FEWEST_ROWS: u64 = 32;
 /// How many numbers are read at once.
 const PIECE: usize = 1 << 22;
 const ROUNDS: usize = 60;
+/// Those of them that decide the answer, for the record.
+pub const LIMITS: [(&str, f32); 4] = [
+    ("layers_agree", AGREES),
+    ("layers_needed", LAYERS as f32),
+    ("layers_read", READ as f32),
+    ("opposite", OPPOSITE),
+];
 
 /// What the first look at the two models left behind.
 pub struct Seen<'a> {

@@ -1,5 +1,6 @@
 //! Shows what happens inside the models that Ollama runs on this computer.
 
+mod around;
 mod certainty;
 mod chat;
 mod gguf;
@@ -15,6 +16,7 @@ mod removal;
 mod replay;
 mod server;
 mod shelf;
+mod sign;
 mod swap;
 
 use std::fs::File;
@@ -33,7 +35,7 @@ use llama::Llama;
 use ollama::Ollama;
 use server::Server;
 use shelf::Shelf;
-use synapse_protocol::local::Update;
+use synapse_protocol::local::{Held, Origin, Update};
 
 #[derive(Parser)]
 #[command(about, version)]
@@ -104,12 +106,23 @@ enum Task {
     },
     /// Compare the guardrails of two models that have profiles, the developer's own first.
     Compare { developer: String, other: String },
-    /// Compare a model's weights with a release that people know. Reads a sample of them from the
-    /// library, or all of a file on this computer.
+    /// Compare a model with a release that people know. Reads the file that Ollama runs to its end
+    /// for its checksum, and then a sample of the weights.
     Origin {
+        /// A model, or the path of a .gguf file.
         model: String,
-        /// The model to compare with. Without it, what Ollama's library lists under the same name.
+        /// What to compare it with: a published model, or the path of a .gguf file. Without it, what
+        /// the library lists under the same name.
         against: Option<String>,
+        /// Compare what the library publishes under this name, and open no file of Ollama's.
+        #[arg(long)]
+        published: bool,
+        /// Read the same rows as an earlier comparison, to repeat it.
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Print the finding as JSON.
+        #[arg(long)]
+        json: bool,
         /// Add the finding to a sealed record at this path.
         #[arg(long)]
         record: Option<PathBuf>,
@@ -117,8 +130,15 @@ enum Task {
         #[arg(long)]
         claimed: Option<String>,
     },
-    /// Walk the seals of a record and say whether they hold.
-    Sealed { record: PathBuf },
+    /// Walk the seals and signatures of a record and say whether they hold. Fails if they do not.
+    Sealed {
+        record: PathBuf,
+        /// The public key that every signature must be by: a file, or as `key` prints it.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Show the public key that this computer signs records with.
+    Key,
     /// List what a file of weights holds, by name and shape. Works on a published model too.
     Blocks {
         model: String,
@@ -160,6 +180,73 @@ fn half(value: f32) -> u16 {
         return sign | ((exponent as u16) << 10);
     }
     sign | ((exponent as u16) << 10) | rounded as u16
+}
+
+fn checksum(held: &Option<Held>) -> Result<String> {
+    let sum = held.as_ref().and_then(Held::checksum);
+    Ok(sum.context("there is no checksum to record")?.into())
+}
+
+/// A comparison in a few lines. Whatever comes from a model is written so that it cannot steer the
+/// terminal.
+fn told(model: &str, origin: &Origin) {
+    println!(
+        "{model}: {:?}, compared with {}",
+        origin.finding, origin.against
+    );
+    for (what, held) in [
+        ("this model", &origin.file),
+        ("the other", &origin.reference),
+    ] {
+        let Some(held) = held else { continue };
+        let sum = held.checksum().unwrap_or("unknown");
+        println!(
+            "  {what}: sha256 {sum}, {}",
+            match (&held.read, held.source) {
+                (Some(_), _) => "worked out from the whole file",
+                (None, _) => "as the library lists it; the contents were not checked",
+            }
+        );
+        if held.is_not_what_it_says() {
+            let listed = held.listed.as_deref().unwrap_or_default();
+            println!("  WARNING: that file is named {listed}. Its contents are something else.");
+        }
+    }
+    if let Some(seen) = &origin.by_layer {
+        println!(
+            "  layer by layer: {} of {} agree, {} read in full, direction removed: {}",
+            seen.agree.len(),
+            seen.tested,
+            seen.read.len(),
+            seen.removed
+        );
+    }
+    if origin.run.is_some() {
+        println!(
+            "  blocks: {} compared, {} identical in the sample, {} changed, {} only here, {} only there",
+            origin.shared, origin.identical, origin.changed, origin.extra, origin.missing
+        );
+    }
+    for setting in &origin.settings {
+        println!("  differs in the file: {}", setting.escape_debug());
+    }
+    let around = origin.around.iter().flatten();
+    for one in origin.template.iter().chain(around) {
+        println!("  differs: {}", one.what);
+        for (sign, text) in [('+', &one.here), ('-', &one.there)] {
+            for line in text.lines() {
+                println!("    {sign} {}", line.escape_debug());
+            }
+        }
+    }
+    match &origin.around {
+        None => println!("  what Ollama adds to the weights was not compared"),
+        Some(all) if all.is_empty() => println!("  what Ollama adds to the weights is as listed"),
+        Some(_) => {}
+    }
+    if let Some(run) = &origin.run {
+        println!("  to repeat it: --seed {}", run.seed);
+    }
 }
 
 fn main() -> Result<()> {
@@ -537,29 +624,68 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if let Some(Task::Sealed { record }) = args.task {
+    if let Some(Task::Sealed { record, by }) = args.task {
+        ensure!(
+            record.is_file(),
+            "there is no record at {}",
+            record.display()
+        );
         let (held, broken) = record::check(&record)?;
         match broken {
             None => println!("{held} records, every seal holds."),
             Some(at) => println!("{held} records hold. Record {at} does not match its seal."),
         }
+        let found = record::signatures(&record)?;
+        for (key, count) in &found.keys {
+            println!("{count} signed by {key}");
+        }
+        if found.unsigned > 0 {
+            println!("{} not signed", found.unsigned);
+        }
+        for at in &found.broken {
+            println!("The signature of record {at} does not hold.");
+        }
+        ensure!(
+            broken.is_none() && found.broken.is_empty(),
+            "this record was changed after it was made"
+        );
+        if let Some(by) = by {
+            let by = sign::public_key(&by)?;
+            let others = found.keys.keys().any(|key| *key != by);
+            ensure!(
+                !others && found.unsigned == 0 && !found.keys.is_empty(),
+                "not every record was signed by that key"
+            );
+            println!("Every one is signed by the key you gave.");
+        }
+        return Ok(());
+    }
+    if let Some(Task::Key) = args.task {
+        println!("{}", sign::Key::kept(&shelf.keys())?.public());
         return Ok(());
     }
     if let Some(Task::Origin {
         model,
         against,
+        published,
+        seed,
+        json,
         record,
         claimed,
     }) = args.task
     {
         shelf.fetch_engine(&mut |_| Ok(()))?;
         let llama = Llama::load(&shelf.engine())?;
-        let card = ollama.card(&model).ok();
-        let own = card.as_ref().map(|card| card.file.clone());
-        let origin = shelf.origin(&llama, &model, own.clone(), against.as_deref(), &mut |_| {
-            Ok(())
-        })?;
-        println!("{model}: {origin:?}");
+        let card = match published || shelf::is_file(&model) {
+            true => None,
+            false => ollama.card(&model).ok(),
+        };
+        let who = (model.as_str(), card.as_ref());
+        let origin = shelf.origin(&llama, who, against.as_deref(), seed, &mut |_| Ok(()))?;
+        match json {
+            true => println!("{}", serde_json::to_string(&origin)?),
+            false => told(&model, &origin),
+        }
         if let Some(path) = record {
             let other = against.as_deref().unwrap_or(&model);
             let kept = record::append(
@@ -568,25 +694,22 @@ fn main() -> Result<()> {
                     at: record::now()?,
                     tool: env!("CARGO_PKG_VERSION").into(),
                     engine: llama::RELEASE.into(),
-                    // What binds the finding to real weights. The copy on this computer when
-                    // there is one, otherwise the checksum the library publishes.
+                    // What binds the finding to the weights that were really compared.
                     suspect: record::Side {
                         name: model.clone(),
-                        weights: own
-                            .map_or_else(|| shelf::latest_weights(&model), Ok)
-                            .context("the suspect's weights have no checksum to record")?,
+                        weights: checksum(&origin.file)?,
                     },
                     against: record::Side {
                         name: other.into(),
-                        weights: (ollama.card(other).map(|card| card.file))
-                            .or_else(|_| shelf::latest_weights(other))
-                            .context("the reference's weights have no checksum to record")?,
+                        weights: checksum(&origin.reference)?,
                     },
                     claimed,
                     origin,
                 },
+                &sign::Key::kept(&shelf.keys())?,
             )?;
-            println!("  recorded, sealed {}", &kept[..16]);
+            // Never among the JSON.
+            eprintln!("  recorded, sealed {}", &kept[..16]);
         }
         return Ok(());
     }

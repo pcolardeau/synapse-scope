@@ -322,7 +322,7 @@ def main():
         done_at = time.time()
         try:
             ran = subprocess.run(
-                [args.tool, "origin", suspect, against, "--claimed", claimed, "--record", args.record],
+                [args.tool, "origin", suspect, against, "--published", "--claimed", claimed, "--record", args.record],
                 capture_output=True,
                 text=True,
                 timeout=1800,

@@ -4,13 +4,15 @@
 //! Llama 3.1 8B: the same model converted by others, a retrained one, and two whose refusals were
 //! removed.
 
+use std::collections::BTreeSet;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
 use anyhow::Result;
-use synapse_protocol::local::{Finding, Origin, Search};
+use synapse_protocol::local::{Finding, Origin, Run, Search};
 
+use crate::around::lines_apart;
 use crate::gguf::{Block, Weights};
 use crate::llama::Llama;
 use crate::removal::{Seen, by_layer};
@@ -192,6 +194,7 @@ pub fn compare(
     model: &Weights,
     known: &Weights,
     against: &str,
+    seed: Option<u64>,
     progress: Progress,
 ) -> Result<Origin> {
     let shared: Vec<(&String, &Block, &Block)> = (model.blocks.iter())
@@ -210,8 +213,11 @@ pub fn compare(
         extra: (model.blocks.len() - shared.len()) as u32,
         missing: (known.blocks.len() - shared.len()) as u32,
         settings: changed_settings(model, known),
-        searched: None,
-        by_layer: None,
+        template: {
+            let [here, there] = [model, known].map(|w| w.text(LAID_OUT).unwrap_or_default());
+            lines_apart("the chat template in the file of weights", &here, &there)
+        },
+        ..Origin::default()
     };
     let fitting = shared.iter().filter(|(_, a, b)| a.size == b.size).count();
     if shared.is_empty() || fitting * 10 < shared.len() * 9 {
@@ -219,8 +225,12 @@ pub fn compare(
     }
 
     // The same rows everywhere, because the direction runs down the rows.
-    let chance = RandomState::new().build_hasher().finish();
-    let looks = share(
+    let chance = seed.unwrap_or_else(|| {
+        // Short enough for tools that keep every number in JSON as a double.
+        RandomState::new().build_hasher().finish() >> 11
+    });
+    origin.run = Some(run(chance));
+    let mut looks = share(
         shared.clone(),
         &mut |part| progress(part * 0.5),
         |(name, a, b)| {
@@ -229,6 +239,8 @@ pub fn compare(
             Ok((name.as_str(), look))
         },
     )?;
+    // They come back in any order, and adding numbers in another order changes the last digits.
+    looks.sort_by_key(|(name, _)| *name);
     let (names, looks): (Vec<&str>, Vec<Look>) = looks.into_iter().unzip();
 
     origin.identical = looks.iter().filter(|l| l.identical).count() as u32;
@@ -445,19 +457,70 @@ fn direction(blocks: Vec<&Square>) -> (Option<(u32, u32)>, Option<Search>) {
     )
 }
 
-/// Settings that change how a model reads or writes, and differ.
+/// What it takes to make a comparison again.
+fn run(seed: u64) -> Run {
+    let limits = [
+        ("full", FULL),
+        ("beyond", BEYOND),
+        ("few", FEW),
+        ("noise", NOISE as f32),
+        ("typical", TYPICAL),
+        ("strangers", STRANGERS),
+        ("stands_out", STANDS_OUT),
+        ("aligned", ALIGNED),
+        ("most", MOST),
+        ("fewest_blocks", FEWEST_BLOCKS as f32),
+    ];
+    let limits = limits.into_iter().chain(crate::removal::LIMITS);
+    Run {
+        seed,
+        rows: (ROWS, MANY_ROWS),
+        limits: limits.map(|(name, limit)| (name.into(), limit)).collect(),
+    }
+}
+
+/// The setting that holds the chat template.
+const LAID_OUT: &str = "tokenizer.chat_template";
+
+/// Settings that change how a model reads, thinks or writes, and differ. Those that only describe
+/// the file, such as its title or who packed it, are left out.
 fn changed_settings(model: &Weights, known: &Weights) -> Vec<String> {
+    let design = known.text("general.architecture").unwrap_or_default();
+    let matters = |name: &str| {
+        let of_design = name.strip_prefix(design.as_str());
+        name == "general.architecture"
+            || name.starts_with("tokenizer.")
+            || (!design.is_empty() && of_design.is_some_and(|rest| rest.starts_with('.')))
+    };
     let differs = |name: &str| match (model.settings.get(name), known.settings.get(name)) {
         (None, None) => false,
         (a, b) => a != b,
     };
     let known_as = [
-        ("tokenizer.chat_template", "how a chat is laid out"),
+        (LAID_OUT, "how a chat is laid out"),
         ("tokenizer.ggml.tokens", "the list of tokens"),
         ("tokenizer.ggml.eos_token_id", "which token ends a reply"),
     ];
-    let changed = known_as.iter().filter(|(name, _)| differs(name));
-    changed.map(|(_, what)| (*what).into()).collect()
+    let first = known_as.iter().filter(|(name, _)| differs(name));
+    let names: BTreeSet<&String> = model.settings.keys().chain(known.settings.keys()).collect();
+    let others = names.into_iter().filter(|name| {
+        matters(name) && differs(name) && known_as.iter().all(|(known, _)| known != name)
+    });
+    let others = others.map(|name| {
+        let only = match (
+            model.settings.contains_key(name),
+            known.settings.contains_key(name),
+        ) {
+            (true, false) => " (only in this model)",
+            (false, true) => " (only in the other)",
+            _ => "",
+        };
+        format!("{name}{only}")
+    });
+    first
+        .map(|(_, what)| (*what).into())
+        .chain(others)
+        .collect()
 }
 
 #[cfg(test)]

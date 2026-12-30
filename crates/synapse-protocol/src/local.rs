@@ -176,6 +176,62 @@ pub enum Finding {
     /// It is built differently, or has nothing in common with the other.
     #[default]
     Unrelated,
+    /// The same checksum is listed for both, but the contents were not read here to confirm it.
+    Listed,
+}
+
+/// Where the contents of a file of weights came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Source {
+    /// The file that Ollama runs.
+    Ollama,
+    /// A file that was pointed to.
+    File,
+    /// A library, read over the network.
+    Library,
+}
+
+/// One file of weights, and how it is known to be what it is said to be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub source: Source,
+    /// The checksum in its name, or that the library lists. Somebody’s word.
+    pub listed: Option<String>,
+    /// The checksum of its contents, worked out here from every byte.
+    pub read: Option<String>,
+}
+
+impl Held {
+    /// The contents are not what the name says.
+    pub fn is_not_what_it_says(&self) -> bool {
+        matches!((&self.listed, &self.read), (Some(listed), Some(read)) if listed != read)
+    }
+
+    /// The best checksum there is: of the contents if they were read, or else the listed one.
+    pub fn checksum(&self) -> Option<&str> {
+        self.read.as_deref().or(self.listed.as_deref())
+    }
+}
+
+/// Something about a model other than its weights that is not the same on both sides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Difference {
+    pub what: String,
+    /// What this model has that the other does not. Empty if it has nothing there.
+    pub here: String,
+    /// What the other has that this model does not.
+    pub there: String,
+}
+
+/// What it takes to make the same comparison again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    /// Decides which rows are read. The same seed reads the same ones.
+    pub seed: u64,
+    /// How many rows of each block were read, and of those searched for a direction.
+    pub rows: (u64, u64),
+    /// The limits that decided the finding, by name.
+    pub limits: Vec<(String, f32)>,
 }
 
 /// How the check has fared against one way of altering a model.
@@ -304,8 +360,24 @@ pub struct Origin {
     /// Blocks that only this model has, and that only the other has.
     pub extra: u32,
     pub missing: u32,
-    /// Other things that differ, in words.
+    /// Settings in the file of weights that differ, in words.
     pub settings: Vec<String>,
+    /// The chat template in the file of weights, if it differs.
+    #[serde(default)]
+    pub template: Option<Difference>,
+    /// What was read as this model.
+    #[serde(default)]
+    pub file: Option<Held>,
+    /// And as the other.
+    #[serde(default)]
+    pub reference: Option<Held>,
+    /// What Ollama adds to the weights that the library does not list. `None` if that could not be
+    /// compared.
+    #[serde(default)]
+    pub around: Option<Vec<Difference>>,
+    /// How to repeat it. `None` if no sample was taken.
+    #[serde(default)]
+    pub run: Option<Run>,
 }
 
 /// One token as read by the replay.
@@ -365,7 +437,7 @@ pub enum Update {
         /// Ollama stopped at the limit, not because the reply was complete.
         cut: bool,
     },
-    Origin(Origin),
+    Origin(Box<Origin>),
     /// What each layer would have said for one word.
     Lens(Lens),
     /// The same question, with one detail swapped.

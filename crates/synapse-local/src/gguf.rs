@@ -213,6 +213,13 @@ impl Weights {
         })
     }
 
+    /// A setting that is text.
+    pub fn text(&self, name: &str) -> Option<String> {
+        // Its length comes first.
+        let text = self.settings.get(name)?.get(8..)?;
+        Some(String::from_utf8_lossy(text).into_owned())
+    }
+
     /// Some rows of a block, as they are stored. `row` is the size of one in bytes.
     pub fn rows(&self, block: &Block, first: u64, count: u64, row: u64) -> Result<Vec<u8>> {
         let from = self.start + block.offset + first * row;

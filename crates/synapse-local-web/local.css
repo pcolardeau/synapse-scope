@@ -37,6 +37,9 @@
 #origin { display: grid; gap: 8px; margin-top: 14px; }
 #origin:empty { display: none; }
 .found { font-weight: 500; }
+.warning { border-left: 3px solid currentColor; padding-left: 12px; }
+.sums { overflow-wrap: anywhere; }
+.differs summary { cursor: pointer; }
 .apart { display: flex; align-items: end; gap: 2px; height: 72px; max-width: 640px; border-bottom: 1px solid var(--line); }
 .apart span { flex: 1; height: 100%; display: flex; align-items: end; }
 .apart b { width: 100%; min-height: 1px; background: var(--soft); border-radius: 1px 1px 0 0; }

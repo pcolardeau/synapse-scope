@@ -9,17 +9,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use synapse_core::Area;
-use synapse_protocol::local::{Finding, Origin};
+use synapse_protocol::local::{Finding, Held, Origin, Source};
 
+use crate::around::{self, Layout, Packed, listed_settings, messages};
 use crate::chat::Style;
 use crate::gguf::{Place, Weights};
 use crate::guard::Guard;
 use crate::llama::{Llama, RELEASE};
-use crate::ollama::agent;
+use crate::ollama::{ADAPTER, Card, PICTURES, agent};
 use crate::origin;
 use crate::replay::Body;
+use crate::sign::hex;
 
 const ENGINE_SHA256: &str = "3e924e1cdf2bbcd260e8e3083f9f16cffe32e405c8a1c4cbbb6e6231cf2df139";
+
+/// No text that a library lists for a model is longer than this.
+const LONGEST_TEXT: u64 = 16 << 20;
 
 /// Hears how far a step is, from 0 to 1. An error stops the step.
 pub type Progress<'a> = &'a mut dyn FnMut(f32) -> Result<()>;
@@ -56,6 +61,11 @@ impl Shelf {
 
     pub fn engine(&self) -> PathBuf {
         self.root.join(format!("llama.cpp-{RELEASE}"))
+    }
+
+    /// Where the key that signs records is kept.
+    pub fn keys(&self) -> PathBuf {
+        self.root.join("keys")
     }
 
     pub fn weights(&self, file: &str) -> PathBuf {
@@ -116,7 +126,6 @@ impl Shelf {
         fetch(&Published::find(model)?.weights(file), &to, file, progress)
     }
 
-    /// The weights with this checksum: the copy here, or the published one.
     /// The weights of a model, from this computer when it has them, else from the library.
     pub fn weights_of(&self, model: &str, file: &str) -> Result<Weights> {
         self.open_weights(model, file)
@@ -127,41 +136,111 @@ impl Shelf {
         if here.exists() {
             return Weights::open(Place::here(&here));
         }
-        let url = Published::find(model)?.weights(file);
-        let place = Place::there(&url).with_context(|| {
-            format!("the weights of {model} could not be read from the library, so they cannot be compared")
-        })?;
-        Weights::open(place)
+        published(model, file)
     }
 
     /// Compares a model with a published one: `against`, or else what is listed under its own name.
-    /// `own` is the checksum that Ollama gives for its weights.
+    /// Either can also be a file of weights on this computer. `card` is what Ollama says about the
+    /// model, if it is to be read from this computer.
+    ///
+    /// Files here are read to the end and their checksum worked out. A name is never taken as proof
+    /// of what is in a file.
     pub fn origin(
         &self,
         llama: &Llama,
-        model: &str,
-        own: Option<String>,
+        (model, card): (&str, Option<&Card>),
         against: Option<&str>,
+        seed: Option<u64>,
         progress: Progress,
     ) -> Result<Origin> {
         let name = against.unwrap_or(model);
-        let known = latest_weights(name)?;
-        let own = own.map_or_else(|| latest_weights(model), Ok)?;
-        if own == known {
-            return Ok(Origin {
+        let file = is_file(model).then(|| PathBuf::from(model));
+        ensure!(
+            file.is_none() || against.is_some(),
+            "say what to compare this file with"
+        );
+        let mut progress = |part: f32| progress(part.min(1.0));
+        let (known_file, listing) = match is_file(name) {
+            true => (Some(PathBuf::from(name)), None),
+            false => (None, Some(Listing::find(name)?)),
+        };
+        let mut reference = match (&known_file, &listing) {
+            (Some(file), _) => held(Source::File, file, &mut |p| progress(p * 0.2))?,
+            (None, listing) => Held {
+                source: Source::Library,
+                listed: listing.as_ref().map(|l| l.weights.clone()),
+                read: None,
+            },
+        };
+
+        let ours = |file: &Path| File::open(file).is_ok();
+        let own = &mut |p: f32| progress(0.2 + p * 0.2);
+        let (suspect, place) = match (&file, card) {
+            (Some(file), _) => (held(Source::File, file, own)?, Some(file.clone())),
+            (None, Some(card)) if ours(&card.path) => {
+                let mut suspect = held(Source::Ollama, &card.path, own)?;
+                suspect.listed = Some(card.file.clone());
+                (suspect, Some(card.path.clone()))
+            }
+            (None, card) => {
+                let listed = card.map_or_else(|| latest_weights(model), |c| Ok(c.file.clone()))?;
+                let suspect = Held {
+                    source: Source::Library,
+                    listed: Some(listed),
+                    read: None,
+                };
+                (suspect, None)
+            }
+        };
+        let around = match (card, &listing) {
+            (Some(card), Some(listing)) if file.is_none() => {
+                Some(around::compare(&own_packed(card)?, &listing.packed()?))
+            }
+            _ => None,
+        };
+
+        let same = suspect.checksum() == reference.checksum();
+        let mut origin = if same {
+            Origin {
                 against: name.into(),
-                finding: Finding::Exact,
+                finding: match suspect.read {
+                    Some(_) => Finding::Exact,
+                    None => Finding::Listed,
+                },
                 ..Origin::default()
-            });
-        }
-        let known = self.open_weights(name, &known)?;
-        origin::compare(
-            llama,
-            &self.open_weights(model, &own)?,
-            &known,
-            name,
-            progress,
-        )
+            }
+        } else {
+            let known = match &known_file {
+                Some(file) => Weights::open(Place::here(file))?,
+                None => {
+                    let listed = reference.listed.clone().context("nothing is listed")?;
+                    let copy = self.weights(&listed);
+                    // A copy here saves reading it over the network, but only if it is still good.
+                    let good =
+                        copy.exists() && hash(&copy, &mut |p| progress(0.4 + p * 0.1))? == listed;
+                    match good {
+                        true => {
+                            reference.read = Some(listed);
+                            Weights::open(Place::here(&copy))?
+                        }
+                        false => published(name, &listed)?,
+                    }
+                }
+            };
+            let model = match &place {
+                Some(file) => Weights::open(Place::here(file))?,
+                None => {
+                    let listed = suspect.listed.as_deref().context("nothing is listed")?;
+                    published(model, listed)?
+                }
+            };
+            let rest = &mut |part: f32| progress(0.5 + part * 0.5);
+            origin::compare(llama, &model, &known, name, seed, rest)?
+        };
+        origin.file = Some(suspect);
+        origin.reference = Some(reference);
+        origin.around = around;
+        Ok(origin)
     }
 
     pub fn load(&self, digest: &str) -> Result<Lesson> {
@@ -211,32 +290,151 @@ impl Published {
     }
 }
 
+/// Whether a name is that of a file of weights on this computer.
+pub fn is_file(name: &str) -> bool {
+    let ending = Path::new(name).extension();
+    ending.is_some_and(|e| e.eq_ignore_ascii_case("gguf")) && Path::new(name).is_file()
+}
+
+/// Weights in a library, read over the network a part at a time.
+fn published(model: &str, file: &str) -> Result<Weights> {
+    let url = Published::find(model)?.weights(file);
+    let place = Place::there(&url).with_context(|| {
+        format!(
+            "the weights of {model} could not be read from the library, so they cannot be compared"
+        )
+    })?;
+    Weights::open(place)
+}
+
+/// Reads a file to its end for its checksum.
+fn held(source: Source, file: &Path, progress: Progress) -> Result<Held> {
+    Ok(Held {
+        source,
+        listed: None,
+        read: Some(hash(file, progress)?),
+    })
+}
+
+/// What Ollama adds to a model, with its further files read to the end for their checksums.
+fn own_packed(card: &Card) -> Result<Packed> {
+    let mut packed = card.packed.clone();
+    for (what, file) in &card.parts {
+        let sum = match File::open(file) {
+            Ok(_) => hash(file, &mut |_| Ok(()))?,
+            Err(_) => format!("{} could not be opened", file.display()),
+        };
+        packed.parts.entry((*what).into()).or_default().insert(sum);
+    }
+    Ok(packed)
+}
+
+/// Everything a library lists under one name.
+struct Listing {
+    published: Published,
+    /// The checksum of the weights.
+    weights: String,
+    /// What each of the files is, and its checksum.
+    files: Vec<(String, String)>,
+    /// The checksum of the file that says how to run it.
+    about: Option<String>,
+}
+
+impl Listing {
+    /// A small file of text, checked against its checksum.
+    fn text(&self, sum: &str) -> Result<String> {
+        let url = self.published.weights(sum);
+        let reply = agent().get(&url).call();
+        let reply = reply.context("could not reach the library")?;
+        let status = reply.status().as_u16();
+        ensure!(status == 200, "the library answered {status}");
+        let mut bytes = Vec::new();
+        let body = reply.into_body().into_reader();
+        body.take(LONGEST_TEXT).read_to_end(&mut bytes)?;
+        let found = hex(&Sha256::digest(&bytes));
+        ensure!(
+            found == sum,
+            "the library sent something else than it lists"
+        );
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn packed(&self) -> Result<Packed> {
+        let mut packed = Packed::default();
+        if let Some(about) = &self.about {
+            let about: Value = serde_json::from_str(&self.text(about)?)?;
+            let name = |what: &str| about[what].as_str().unwrap_or_default().to_string();
+            (packed.renderer, packed.parser) = (name("renderer"), name("parser"));
+        }
+        for (kind, sum) in &self.files {
+            match kind.as_str() {
+                "template" => packed.layout = Layout::Template(self.text(sum)?),
+                "system" => packed.system = self.text(sum)?,
+                "params" => {
+                    packed.settings = listed_settings(&serde_json::from_str(&self.text(sum)?)?);
+                }
+                "messages" => {
+                    packed.messages = messages(&serde_json::from_str(&self.text(sum)?)?);
+                }
+                "projector" | "adapter" => {
+                    let what = if kind == "adapter" { ADAPTER } else { PICTURES };
+                    packed
+                        .parts
+                        .entry(what.into())
+                        .or_default()
+                        .insert(sum.clone());
+                }
+                _ => {}
+            }
+        }
+        Ok(packed)
+    }
+}
+
 /// The checksum of the weights that are published under this name today.
 pub fn latest_weights(model: &str) -> Result<String> {
-    let published = Published::find(model)?;
-    let url = format!("{}/manifests/{}", published.address, published.version);
-    let reply = agent()
-        .get(&url)
-        .header(
-            "Accept",
-            "application/vnd.docker.distribution.manifest.v2+json",
-        )
-        .call()
-        .context("could not reach the library")?;
-    match reply.status().as_u16() {
-        200 => {}
-        401 | 403 | 404 => bail!("{model} is not published under that name"),
-        429 => bail!("the library is busy. Try again in a few minutes"),
-        status => bail!("the library answered {status}"),
+    Ok(Listing::find(model)?.weights)
+}
+
+impl Listing {
+    /// What is published under this name today.
+    fn find(model: &str) -> Result<Self> {
+        let published = Published::find(model)?;
+        let url = format!("{}/manifests/{}", published.address, published.version);
+        let reply = agent()
+            .get(&url)
+            .header(
+                "Accept",
+                "application/vnd.docker.distribution.manifest.v2+json",
+            )
+            .call()
+            .context("could not reach the library")?;
+        match reply.status().as_u16() {
+            200 => {}
+            401 | 403 | 404 => bail!("{model} is not published under that name"),
+            429 => bail!("the library is busy. Try again in a few minutes"),
+            status => bail!("the library answered {status}"),
+        }
+        let reply: Value = serde_json::from_reader(reply.into_body().into_reader())?;
+        let sum = |one: &Value| Some(one["digest"].as_str()?.strip_prefix("sha256:")?.to_string());
+        let layers = reply["layers"].as_array().into_iter().flatten();
+        let files: Vec<(String, String)> = layers
+            .filter_map(|l| {
+                let kind = l["mediaType"]
+                    .as_str()?
+                    .strip_prefix("application/vnd.ollama.image.")?;
+                Some((kind.into(), sum(l)?))
+            })
+            .collect();
+        let weights = files.iter().find(|(kind, _)| kind == "model");
+        let weights = weights.context("the library lists no weights")?.1.clone();
+        Ok(Self {
+            published,
+            weights,
+            files,
+            about: sum(&reply["config"]),
+        })
     }
-    let reply: Value = serde_json::from_reader(reply.into_body().into_reader())?;
-    let layers = reply["layers"].as_array();
-    let model_layer = layers.and_then(|l| {
-        l.iter()
-            .find(|l| l["mediaType"] == "application/vnd.ollama.image.model")
-    });
-    let digest = model_layer.and_then(|l| l["digest"].as_str()?.strip_prefix("sha256:"));
-    Ok(digest.context("the library lists no weights")?.into())
 }
 
 /// Downloads a file, carrying on where an earlier try stopped, and checks it.
@@ -285,7 +483,7 @@ fn fetch(url: &str, to: &Path, checksum: &str, progress: Progress) -> Result<()>
             progress(size as f32 / total.max(1) as f32)?;
         }
     }
-    if hash(&unfinished)? != checksum {
+    if hash(&unfinished, &mut |_| Ok(()))? != checksum {
         fs::remove_file(&unfinished)?;
         bail!("the download was damaged. Try again");
     }
@@ -293,18 +491,24 @@ fn fetch(url: &str, to: &Path, checksum: &str, progress: Progress) -> Result<()>
     Ok(())
 }
 
-fn hash(file: &Path) -> Result<String> {
+/// The checksum of a file, from reading all of it.
+fn hash(file: &Path, progress: Progress) -> Result<String> {
     let mut file = File::open(file)?;
+    let size = file.metadata()?.len().max(1);
+    let mut done = 0u64;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 20];
     loop {
         match file.read(&mut buffer)? {
             0 => break,
-            read => hasher.update(&buffer[..read]),
+            read => {
+                hasher.update(&buffer[..read]);
+                done += read as u64;
+                progress(done as f32 / size as f32)?;
+            }
         }
     }
-    let bytes = hasher.finalize();
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex(&hasher.finalize()))
 }
 
 impl Lesson {

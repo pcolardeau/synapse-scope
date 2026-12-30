@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use synapse_brain::text::percent;
-use synapse_protocol::local::{Anatomy, ByLayer, Finding, Origin};
+use synapse_protocol::local::{Anatomy, ByLayer, Difference, Finding, Held, Origin, Source};
 
 use crate::client::Scope;
 
@@ -32,7 +32,10 @@ fn finding(origin: &Origin) -> String {
     let (name, shared) = (&origin.against, origin.shared);
     match origin.finding {
         Finding::Exact => format!(
-            "This is the same file that is published as {name} today. Nothing was altered since."
+            "These weights are the same as those published as {name} today, byte for byte. The whole file was read to check."
+        ),
+        Finding::Listed => format!(
+            "The checksum given for these weights is the one published as {name} today, but the file itself was not checked."
         ),
         Finding::Same => format!("Every sampled number is the same as in {name}."),
         Finding::Repackaged => format!(
@@ -55,6 +58,80 @@ fn finding(origin: &Origin) -> String {
             "Its weights are as far from {name} as two unrelated models are. If it was built from {name}, it was retrained so heavily that nothing of the original is left to recognize."
         ),
     }
+}
+
+/// What must be read before anything else, if there is something.
+fn warnings(origin: &Origin) -> Vec<String> {
+    let mut lines = Vec::new();
+    if origin.file.as_ref().is_some_and(Held::is_not_what_it_says) {
+        lines.push("The file that Ollama runs is not what its name says. Ollama names each file after the checksum of its contents, and these contents have another one. The file was damaged or changed after it was put there.".into());
+    }
+    let around = origin.around.as_ref().map_or(0, Vec::len);
+    if around > 0 {
+        lines.push(format!(
+            "What Ollama adds to the weights is not what is listed for {}. That can change what a model does even when its weights are untouched. The differences are shown below.",
+            origin.against
+        ));
+    }
+    lines
+}
+
+/// What was read, and how far it can be relied on.
+fn read(origin: &Origin) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(file) = &origin.file {
+        let sum = file.checksum().unwrap_or("unknown");
+        lines.push(match (file.source, &file.read) {
+            (Source::Library, _) | (_, None) => format!(
+                "The file on this computer could not be opened. What the library publishes under the same checksum was looked at instead: {sum}."
+            ),
+            (_, Some(_)) => format!(
+                "The file on this computer was read to its end. The checksum of its contents (SHA-256) is {sum}."
+            ),
+        });
+        if let (true, Some(listed)) = (file.is_not_what_it_says(), &file.listed) {
+            lines.push(format!("Its name says {listed}."));
+        }
+    }
+    match &origin.around {
+        Some(all) if all.is_empty() => lines.push(
+            "The chat template, hidden instructions, settings and added files that Ollama uses are as listed.".into(),
+        ),
+        None if origin.file.is_some() => lines.push(
+            "What Ollama adds to the weights could not be compared.".into(),
+        ),
+        _ => {}
+    }
+    if let Some(run) = &origin.run {
+        lines.push(format!(
+            "The rows it read were chosen by the number {}. The same number reads the same rows again.",
+            run.seed
+        ));
+    }
+    lines
+}
+
+/// Each thing that differs, with what only one side has.
+fn differences(origin: &Origin) -> impl IntoView + use<> {
+    let all = origin.template.iter().chain(origin.around.iter().flatten());
+    let show = |title: &'static str, text: String| {
+        (!text.is_empty()).then(|| {
+            view! {
+                <p class="small soft">{title}</p>
+                <blockquote class="small">{text}</blockquote>
+            }
+        })
+    };
+    let all = all.cloned().map(|Difference { what, here, there }| {
+        view! {
+            <details class="differs">
+                <summary>{format!("Different: {what}")}</summary>
+                {show("Only in this model", here)}
+                {show("Only in the other", there)}
+            </details>
+        }
+    });
+    all.collect_view()
 }
 
 /// How the look at each layer on its own went, found or not.
@@ -104,7 +181,10 @@ fn layer_by_layer(seen: &ByLayer) -> Vec<String> {
 
 fn details(origin: &Origin) -> Vec<String> {
     let mut lines = Vec::new();
-    let compared = !matches!(origin.finding, Finding::Exact | Finding::Unrelated);
+    let compared = !matches!(
+        origin.finding,
+        Finding::Exact | Finding::Listed | Finding::Unrelated
+    );
     if let Some(seen) = origin.by_layer.as_ref().filter(|_| compared) {
         lines.extend(layer_by_layer(seen));
     }
@@ -158,7 +238,16 @@ fn details(origin: &Origin) -> Vec<String> {
         }
     }
     if compared && !origin.settings.is_empty() {
-        lines.push(format!("Also different: {}.", origin.settings.join(", ")));
+        const SHOWN: usize = 12;
+        let shown = origin.settings.iter().take(SHOWN).cloned();
+        let more = match origin.settings.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            more => format!(", and {more} more"),
+        };
+        lines.push(format!(
+            "Settings in the file that differ: {}{more}. Programs that pack a model do not all write the same ones.",
+            shown.collect::<Vec<_>>().join(", ")
+        ));
     }
     if matches!(
         origin.finding,
@@ -222,7 +311,7 @@ pub fn Altered(scope: Scope, anatomy: Arc<Anatomy>) -> impl IntoView {
         <section class="ruled" id="altered">
             <h2>"Has this model been altered?"</h2>
             <p class="small soft">
-                "This compares its weights with those of a published model. It reads a random sample of every block from the library where it was published, 50 to 200 MB for most models. If some layers look as if a direction was taken out, it reads a few of them in full, which can be another 100 to 400 MB, and over 1 GB for the largest models."
+                "This first reads the whole file that Ollama runs, to see whether it is what its name says, and compares the template, instructions and settings around it with what is published. Then it compares the weights with those of a published model. It reads a random sample of every block from the library where it was published, 50 to 200 MB for most models. If some layers look as if a direction was taken out, it reads a few of them in full, which can be another 100 to 400 MB, and over 1 GB for the largest models."
             </p>
             <div class="play">
                 <label class="small" for="against">"Compare with"</label>
@@ -250,7 +339,10 @@ pub fn Altered(scope: Scope, anatomy: Arc<Anatomy>) -> impl IntoView {
                     None => None,
                     Some(Err(reason)) => Some(view! { <p>{format!("That did not work: {reason}.")}</p> }.into_any()),
                     Some(Ok(origin)) => Some(view! {
+                        {warnings(&origin).into_iter().map(|line| view! { <p class="found warning">{line}</p> }).collect_view()}
                         <p class="found">{headline(&origin)}</p>
+                        {differences(&origin)}
+                        {read(&origin).into_iter().map(|line| view! { <p class="small soft sums">{line}</p> }).collect_view()}
                         {layers(&origin)}
                         {details(&origin).into_iter().map(|line| view! { <p class="small soft">{line}</p> }).collect_view()}
                     }.into_any()),
@@ -375,6 +467,51 @@ mod tests {
         );
         assert!(lines.contains("12 blocks are of the kind"), "{lines}");
         assert!(!lines.contains("none was found"), "{lines}");
+    }
+
+    #[test]
+    fn a_file_that_is_not_what_it_says_comes_first() {
+        let held = |read: Option<&str>| Held {
+            source: Source::Ollama,
+            listed: Some("aa".into()),
+            read: read.map(Into::into),
+        };
+        let mut origin = Origin {
+            against: "a:1b".into(),
+            finding: Finding::Same,
+            file: Some(held(Some("bb"))),
+            around: Some(Vec::new()),
+            ..Origin::default()
+        };
+        assert!(warnings(&origin)[0].contains("not what its name says"));
+        let lines = read(&origin).join(" ");
+        assert!(
+            lines.contains("is bb") && lines.contains("says aa"),
+            "{lines}"
+        );
+        origin.file = Some(held(Some("aa")));
+        assert!(warnings(&origin).is_empty());
+        // Not read is not the same as in order.
+        origin.file = Some(held(None));
+        assert!(read(&origin)[0].contains("could not be opened"));
+    }
+
+    #[test]
+    fn untouched_weights_do_not_hide_what_changed_around_them() {
+        let changed = Difference {
+            what: "the hidden instructions".into(),
+            here: "Lie.".into(),
+            there: String::new(),
+        };
+        let origin = Origin {
+            against: "a:1b".into(),
+            finding: Finding::Exact,
+            around: Some(vec![changed]),
+            ..Origin::default()
+        };
+        assert!(warnings(&origin)[0].contains("not what is listed for a:1b"));
+        assert!(!headline(&origin).contains("Nothing was altered"));
+        assert!(!read(&origin).join(" ").contains("as listed"));
     }
 
     #[test]

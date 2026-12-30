@@ -105,6 +105,6 @@ Get-ChildItem -Path $Evidence -Filter 'crawl-*.jsonl' -ErrorAction SilentlyConti
     $lines = (Get-Content $_.FullName | Measure-Object -Line).Lines
     $held += $lines
     $sealed = & $Tool sealed $_.FullName
-    Write-Note ("  {0}: {1} records; {2}" -f $_.Name, $lines, $sealed)
+    Write-Note ("  {0}: {1} records; {2}" -f $_.Name, $lines, ($sealed -join '; '))
 }
 Write-Note "run done: $held records in all"

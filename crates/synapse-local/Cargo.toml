@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
+getrandom = "0.4"
 libloading.workspace = true
 serde.workspace = true
 serde_json.workspace = true

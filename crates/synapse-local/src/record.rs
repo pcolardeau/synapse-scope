@@ -2,8 +2,10 @@
 //!
 //! Each record is sealed over the one before it, so a record cannot be changed, removed or
 //! reordered without breaking the seal of every record that follows. Nothing here proves a record
-//! is *true*: it shows only that the file has not been edited since it was written.
+//! is *true*: it shows only that the file has not been edited since it was written. Each seal is
+//! signed as well, so that someone who can edit the file cannot also make its seals fit.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,11 +16,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use synapse_protocol::local::{Evidence, Method, Origin};
 
+use crate::sign::{Key, Signed};
+
 /// One side of a comparison.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Side {
     pub name: String,
-    /// The checksum of its file of weights, as the library itself names it. This is what binds the
+    /// The checksum of its file of weights: worked out from the contents where they were read in
+    /// full, otherwise the one the library lists. `origin` says which. This is what binds the
     /// finding to a particular set of weights rather than to a name anyone can reuse.
     pub weights: String,
 }
@@ -58,9 +63,24 @@ fn seal_of(previous: &str, line: &[u8]) -> String {
 /// Where the seals of a record are kept: beside it, one to a line, so the record itself stays
 /// ordinary JSON that any tool can read.
 fn seals_beside(file: &Path) -> PathBuf {
+    beside(file, ".seals")
+}
+
+/// And their signatures. Records from before 1.6.0 have none.
+fn signatures_beside(file: &Path) -> PathBuf {
+    beside(file, ".signatures")
+}
+
+fn beside(file: &Path, ending: &str) -> PathBuf {
     let mut name = file.as_os_str().to_os_string();
-    name.push(".seals");
+    name.push(ending);
     PathBuf::from(name)
+}
+
+fn add_line(file: &Path, mut line: Vec<u8>) -> Result<()> {
+    line.push(b'\n');
+    let mut file = OpenOptions::new().create(true).append(true).open(file)?;
+    Ok(file.write_all(&line)?)
 }
 
 fn lines_of(file: &Path) -> Result<Vec<Vec<u8>>> {
@@ -74,8 +94,9 @@ fn lines_of(file: &Path) -> Result<Vec<Vec<u8>>> {
         .collect())
 }
 
-/// Adds one record to the end, sealed over everything already there. Gives back its seal.
-pub fn append(file: &Path, record: Record) -> Result<String> {
+/// Adds one record to the end, sealed over everything already there, and signs it. Gives back its
+/// seal.
+pub fn append(file: &Path, record: Record, key: &Key) -> Result<String> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -84,19 +105,45 @@ pub fn append(file: &Path, record: Record) -> Result<String> {
     let last = kept.lines().next_back().unwrap_or_default();
     let line = serde_json::to_vec(&record)?;
     let seal = seal_of(last, &line);
-    let mut written = line;
-    written.push(b'\n');
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(file)?
-        .write_all(&written)?;
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&seals)?
-        .write_all(format!("{seal}\n").as_bytes())?;
+    let signed = key.sign(kept.lines().count() + 1, &seal);
+    add_line(file, line)?;
+    add_line(&seals, seal.clone().into_bytes())?;
+    add_line(&signatures_beside(file), serde_json::to_vec(&signed)?)?;
     Ok(seal)
+}
+
+/// Who signed the records of a file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Signatures {
+    /// Each key, and how many records it signed.
+    pub keys: BTreeMap<String, usize>,
+    /// Records with a signature that does not hold.
+    pub broken: Vec<usize>,
+    /// Records without one.
+    pub unsigned: usize,
+}
+
+/// Checks the signatures against the seals. The seals themselves are for `check`.
+pub fn signatures(file: &Path) -> Result<Signatures> {
+    let kept = std::fs::read_to_string(seals_beside(file)).unwrap_or_default();
+    let seals: Vec<&str> = kept.lines().collect();
+    let mut found = Signatures::default();
+    let mut signed_ones = BTreeSet::new();
+    for line in lines_of(&signatures_beside(file))? {
+        let signed = serde_json::from_slice::<Signed>(&line).ok();
+        let place = signed.as_ref().map_or(0, |s| s.record);
+        let seal = place.checked_sub(1).and_then(|at| seals.get(at));
+        match (signed, seal) {
+            (Some(signed), Some(seal)) if signed.holds(seal) => {
+                if signed_ones.insert(place) {
+                    *found.keys.entry(signed.key).or_default() += 1;
+                }
+            }
+            _ => found.broken.push(place),
+        }
+    }
+    found.unsigned = seals.len() - signed_ones.len();
+    Ok(found)
 }
 
 /// Walks the seals. Gives back how many records held, and the first that did not.
@@ -313,6 +360,10 @@ mod tests {
         assert!(!says_altered("a requantization of the same release"));
     }
 
+    fn key(folder: &Path) -> Key {
+        Key::kept(&folder.join("keys")).unwrap()
+    }
+
     fn record(name: &str) -> Record {
         Record {
             at: "2026-12-27T00:00:00Z".into(),
@@ -349,9 +400,38 @@ mod tests {
         let file = folder.join("log.jsonl");
         let _ = std::fs::remove_dir_all(&folder);
         for name in ["one", "two", "three"] {
-            append(&file, record(name)).unwrap();
+            append(&file, record(name), &key(&folder)).unwrap();
         }
         assert_eq!(check(&file).unwrap(), (3, None));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn whoever_makes_new_seals_cannot_sign_them() {
+        let folder = std::env::temp_dir().join("synapse-record-signed");
+        let file = folder.join("log.jsonl");
+        let _ = std::fs::remove_dir_all(&folder);
+        let key = key(&folder);
+        for name in ["one", "two", "three"] {
+            append(&file, record(name), &key).unwrap();
+        }
+        let found = signatures(&file).unwrap();
+        assert_eq!(found.keys, BTreeMap::from([(key.public(), 3)]));
+        assert_eq!((found.broken.len(), found.unsigned), (0, 0));
+        // Rewrite a record and work out every seal again, so that the seals hold.
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("\"two\"", "\"other\"")).unwrap();
+        let (mut last, mut seals) = (String::new(), String::new());
+        for line in lines_of(&file).unwrap() {
+            last = seal_of(&last, &line);
+            seals.push_str(&format!("{last}\n"));
+        }
+        std::fs::write(seals_beside(&file), seals).unwrap();
+        assert_eq!(check(&file).unwrap(), (3, None));
+        assert_eq!(signatures(&file).unwrap().broken, [2, 3]);
+        // Without the signatures, all count as unsigned.
+        std::fs::remove_file(signatures_beside(&file)).unwrap();
+        assert_eq!(signatures(&file).unwrap().unsigned, 3);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -361,7 +441,7 @@ mod tests {
         let file = folder.join("log.jsonl");
         let _ = std::fs::remove_dir_all(&folder);
         for name in ["one", "two", "three"] {
-            append(&file, record(name)).unwrap();
+            append(&file, record(name), &key(&folder)).unwrap();
         }
         // Rewrite the middle record, the way someone covering a trace would.
         let kept = lines_of(&file).unwrap();
@@ -381,7 +461,7 @@ mod tests {
         let file = folder.join("log.jsonl");
         let _ = std::fs::remove_dir_all(&folder);
         for name in ["one", "two", "three"] {
-            append(&file, record(name)).unwrap();
+            append(&file, record(name), &key(&folder)).unwrap();
         }
         let kept = lines_of(&file).unwrap();
         let lines: Vec<String> = [&kept[0], &kept[2]]

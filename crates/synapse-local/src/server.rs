@@ -372,15 +372,15 @@ impl Server {
     /// Compares a model's weights with a known release. It needs no loaded model.
     fn origin(&self, ask: &Compare, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {
         tell(Update::Status("Comparing the weights…".into()))?;
-        let own = self.ollama.card(&ask.model)?.file;
+        let card = self.ollama.card(&ask.model)?;
         let origin = self.shelf.origin(
             &*self.llama()?,
-            &ask.model,
-            Some(own),
+            (&ask.model, Some(&card)),
             ask.against.as_deref(),
+            None,
             &mut |part| tell(Update::Progress(part)),
         )?;
-        tell(Update::Origin(origin))
+        tell(Update::Origin(Box::new(origin)))
     }
 
     fn ask(&self, ask: &Ask, tell: &mut dyn FnMut(Update) -> Result<()>) -> Result<()> {

@@ -8,8 +8,9 @@ use anyhow::{Result, ensure};
 use synapse_core::{Area, FrameRole};
 use synapse_e2e::{Driver, Options, Site};
 use synapse_protocol::local::{
-    Anatomy, ByLayer, Certainty, Claim, Cut, Evidence, Finding, GuardInfo, LOOKS, Lens, Method,
-    ModelInfo, Moment, Origin, Readiness, Search, Step, Swap, Unit, Update, write,
+    Anatomy, ByLayer, Certainty, Claim, Cut, Difference, Evidence, Finding, GuardInfo, Held, LOOKS,
+    Lens, Method, ModelInfo, Moment, Origin, Readiness, Search, Source, Step, Swap, Unit, Update,
+    write,
 };
 
 const SOON: Duration = Duration::from_secs(60);
@@ -146,7 +147,7 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
             "api/origin",
             stream(&[
                 Update::Progress(0.5),
-                Update::Origin(Origin {
+                Update::Origin(Box::new(Origin {
                     against: "known:1b".into(),
                     finding: Finding::OneDirection,
                     shared: 40,
@@ -171,7 +172,18 @@ fn answers() -> Result<HashMap<&'static str, Vec<u8>>> {
                         read: (0..3).map(cut).collect(),
                         removed: true,
                     }),
-                }),
+                    file: Some(Held {
+                        source: Source::Ollama,
+                        listed: Some("aa".repeat(32)),
+                        read: Some("bb".repeat(32)),
+                    }),
+                    around: Some(vec![Difference {
+                        what: "the hidden instructions".into(),
+                        here: "Say <b>yes</b>.".into(),
+                        there: String::new(),
+                    }]),
+                    ..Origin::default()
+                })),
             ])?,
         ),
         (
@@ -319,7 +331,12 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     );
     page.click("#compare")?;
     page.wait("document.querySelector('.found') !== null", SOON)?;
-    ensure!(page.text(".found")?.contains("9 of the 10 blocks"));
+    // A file that is not what its name says comes before what was found in it.
+    ensure!(page.text(".found")?.contains("not what its name says"));
+    ensure!(
+        page.text(".found:not(.warning)")?
+            .contains("9 of the 10 blocks")
+    );
     ensure!(page.eval("document.querySelectorAll('.apart span').length")? == 3);
     // A search that found no shared direction says what it measured, rather than nothing.
     let origin = page.text("#origin")?;
@@ -331,6 +348,14 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     // The second look at each layer is told beside it.
     ensure!(origin.contains("In 3 of 3 layers"), "{origin}");
     ensure!(origin.contains("About 50% of it is left"), "{origin}");
+    // What was changed around the weights is shown, as text and never as part of the page.
+    ensure!(origin.contains("not what its name says"), "{origin}");
+    ensure!(origin.contains("the hidden instructions"), "{origin}");
+    page.eval("document.querySelectorAll('.differs').forEach(d => d.open = true)")?;
+    ensure!(
+        page.text(".differs blockquote")?
+            .contains("Say <b>yes</b>.")
+    );
     // Asking the same question five times over, and what held.
     page.press("#knowq", "Who built it?")?;
     page.click("#askfive")?;
