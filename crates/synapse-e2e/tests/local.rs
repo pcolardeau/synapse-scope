@@ -464,7 +464,7 @@ fn a_local_model_answers_and_is_shown() -> Result<()> {
     page.wait("document.querySelector('#scansum') !== null", SOON)?;
     ensure!(
         page.text("#scansum")?
-            .contains("1 of 2 need a look. 1 went away")
+            .contains("Of 2: 1 need a look, 1 could not be settled. 1 went away")
     );
     let scan = page.text("#scan")?;
     ensure!(scan.contains("the hidden <b>instructions</b>"), "{scan}");

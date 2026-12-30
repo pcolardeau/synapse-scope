@@ -2,25 +2,9 @@
 
 use leptos::prelude::*;
 use synapse_protocol::local::{Checked, Outcome};
+use synapse_protocol::scan::summary;
 
 use crate::client::Scope;
-
-fn summary(models: &[Checked], gone: usize) -> String {
-    let of = |outcome| models.iter().filter(|one| one.outcome() == outcome).count();
-    let (alarm, unsettled) = (of(Outcome::Alarm), of(Outcome::Unsettled));
-    let mut told = match (alarm, unsettled) {
-        (0, 0) => format!("All {} match what is published.", models.len()),
-        (0, n) => format!(
-            "Nothing is altered, but {n} of {} could not be settled.",
-            models.len()
-        ),
-        (n, _) => format!("{n} of {} need a look.", models.len()),
-    };
-    if gone > 0 {
-        told = format!("{told} {gone} went away since the last time.");
-    }
-    told
-}
 
 fn row(one: &Checked) -> impl IntoView + use<> {
     let file = one.file.map_or("not checked".into(), |g| g.to_string());

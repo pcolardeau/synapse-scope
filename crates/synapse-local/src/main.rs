@@ -504,9 +504,6 @@ fn main() -> Result<()> {
                     Ok(())
                 },
             )?;
-            if let Some(file) = &since {
-                done.save(file)?;
-            }
             let outcome = done.outcome();
             if json {
                 println!("{}", serde_json::to_string(&done)?);
@@ -514,18 +511,13 @@ fn main() -> Result<()> {
                 for name in &done.gone {
                     println!("{}\n    It is not there any more.", name.escape_debug());
                 }
-                println!(
-                    "{} models at {}: {}",
-                    done.models.len(),
-                    done.at,
-                    match outcome {
-                        Outcome::AllMatch => "all of it matches what is published",
-                        Outcome::Unsettled => "nothing is altered, but not everything was settled",
-                        Outcome::Alarm => "something needs a look",
-                    }
-                );
+                let told = synapse_protocol::scan::summary(&done.models, done.gone.len());
+                println!("{}  {told}", done.at);
             }
             std::io::stdout().flush()?;
+            if let Some(file) = &since {
+                done.with_rest(before).save(file)?;
+            }
             let Some(minutes) = every else {
                 std::process::exit(outcome.code());
             };

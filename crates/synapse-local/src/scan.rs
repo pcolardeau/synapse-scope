@@ -100,6 +100,17 @@ impl Scan {
         Ok(fs::rename(unfinished, file)?)
     }
 
+    /// Takes over the models of the scan before that this one left out, to be kept with it.
+    pub fn with_rest(mut self, before: Option<Self>) -> Self {
+        for one in before.into_iter().flat_map(|b| b.models) {
+            let known = self.models.iter().any(|m| m.model == one.model);
+            if !known && !self.gone.contains(&one.model) {
+                self.models.push(one);
+            }
+        }
+        self
+    }
+
     pub fn outcome(&self) -> Outcome {
         let worst = self.models.iter().map(Checked::outcome).max();
         let worst = worst.unwrap_or(Outcome::AllMatch);
@@ -186,6 +197,19 @@ mod tests {
         fs::remove_file(mark_beside(&file)).unwrap();
         assert!(Pack::open(&file, None).is_err());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_scan_of_one_model_does_not_forget_the_others() {
+        let of = |names: &[&str]| Scan {
+            models: (names.iter().map(|n| Checked::failed(n, String::new()))).collect(),
+            ..Scan::default()
+        };
+        let mut part = of(&["b"]);
+        part.gone.push("c".into());
+        let kept = part.with_rest(Some(of(&["a", "b", "c"])));
+        let names: Vec<_> = kept.models.iter().map(|m| m.model.as_str()).collect();
+        assert_eq!(names, ["b", "a"]);
     }
 
     #[test]

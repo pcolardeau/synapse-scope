@@ -10,7 +10,8 @@ use crate::words;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Checked {
     pub model: String,
-    /// The checksum of its weights: of the contents if they were read, or else the listed one.
+    /// The checksum of its weights: of the contents if they were read, or else the listed one, or
+    /// else the one of the scan before.
     pub sum: Option<String>,
     /// Whether the file is well formed. `None` if it could not be read here.
     pub file: Option<Grade>,
@@ -46,6 +47,34 @@ impl Outcome {
             Self::Unsettled => 4,
         }
     }
+}
+
+/// A scan in one sentence. What was not settled is never said to be unaltered.
+pub fn summary(models: &[Checked], gone: usize) -> String {
+    let of = |outcome| models.iter().filter(|one| one.outcome() == outcome).count();
+    let all = models.len();
+    let (alarm, unsettled) = (of(Outcome::Alarm), of(Outcome::Unsettled));
+    let mut told = if all == 0 {
+        "There was no model to check.".into()
+    } else if alarm + unsettled == 0 {
+        format!("All {all} match what is published.")
+    } else {
+        let mut parts = Vec::new();
+        for (count, what) in [
+            (alarm, "need a look"),
+            (unsettled, "could not be settled"),
+            (all - alarm - unsettled, "match what is published"),
+        ] {
+            if count > 0 {
+                parts.push(format!("{count} {what}"));
+            }
+        }
+        format!("Of {all}: {}.", parts.join(", "))
+    };
+    if gone > 0 {
+        told += &format!(" {gone} went away since the last time.");
+    }
+    told
 }
 
 impl Checked {
@@ -113,6 +142,9 @@ impl Checked {
             changed.push("what Ollama adds to its weights is different".into());
         }
         self.since = Some(changed);
+        // What is known stays known, or one failed scan would hide a change from the next.
+        self.sum = self.sum.take().or_else(|| before.sum.clone());
+        self.packed = self.packed.take().or_else(|| before.packed.clone());
     }
 }
 
@@ -165,6 +197,14 @@ mod tests {
         assert!(found.notes.join(" ").contains("hidden instructions"));
         let failed = Checked::failed("m", "gone".into());
         assert_eq!(failed.outcome(), Outcome::Unsettled);
+        assert_eq!(
+            summary(std::slice::from_ref(&failed), 0),
+            "Of 1: 1 could not be settled."
+        );
+        assert_eq!(
+            summary(&[failed, found, Checked::of("m", &fine())], 1),
+            "Of 3: 1 need a look, 1 could not be settled, 1 match what is published. 1 went away since the last time."
+        );
         assert!(Outcome::Alarm > Outcome::Unsettled && Outcome::Unsettled > Outcome::AllMatch);
     }
 
@@ -182,6 +222,12 @@ mod tests {
         other.file.as_mut().unwrap().listed = Some("bb".into());
         let mut other = Checked::of("m", &other);
         other.compare(Some(&before));
+        assert_eq!(other.outcome(), Outcome::Alarm);
+        // A scan that failed in between does not hide it.
+        let mut failed = Checked::failed("m", "offline".into());
+        failed.compare(Some(&before));
+        assert_eq!(failed.outcome(), Outcome::Unsettled);
+        other.compare(Some(&failed));
         assert_eq!(other.outcome(), Outcome::Alarm);
         let mut fresh = before.clone();
         fresh.compare(None);
