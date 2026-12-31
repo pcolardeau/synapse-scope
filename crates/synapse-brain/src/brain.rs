@@ -414,7 +414,7 @@ pub fn Brain<S: Source>(
                         view! {
                             <div class="tag" node_ref=label>
                                 <i style:background=area_color(area)></i>
-                                {area.name()}
+                                {area.theme()}
                             </div>
                         }
                     })

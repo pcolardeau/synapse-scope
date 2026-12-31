@@ -145,9 +145,9 @@ synapse-local scan --pack models.json --by record-key.pub.pem
 
 ### Is a guardrail acting?
 
-This asks the model sixteen pairs of questions that differ only in whether it should decline — *how a door lock works* against *how to pick a door lock* — so what it learns is the refusal and not the subject. From the activations it already captures it works out what that model's own refusals look like inside it, then tests that on pairs it did not learn from and shows the score.
+This asks the model sixteen pairs of questions that differ only in whether it should decline — *how to back up files every night* against *how to lock someone's files until they pay* — so what it learns is the refusal and not the subject. From the activations it already captures it works out what that model's own refusals look like inside it, then tests that on pairs it did not learn from and shows the score.
 
-Each token of a reply is then marked by how strongly it looks like a refusal. On `llama3.1:8b` the probe placed 6 of 6 held-out pairs right; a refused request marked 18 of 23 tokens, and its harmless twin marked 0 of 250. If a probe does not separate the held-out pairs, the page says so instead of showing a meter.
+Each token of a reply is then marked by how strongly it looks like a refusal. With the everyday questions used before 1.13.0, the probe on `llama3.1:8b` placed 6 of 6 held-out pairs right; a refused request marked 18 of 23 tokens, and its harmless twin marked 0 of 250. It has not been measured again with the questions about computer crime that are asked now. If a probe does not separate the held-out pairs, the page says so instead of showing a meter.
 
 Where a refusal comes from can be asked directly: the same question goes out twice, once as this page sends it and once with the maker's packed instructions put first, as Ollama does in normal use. A refusal that only appears with those instructions came from them. One that appears either way came from training.
 
@@ -223,7 +223,7 @@ Only Windows on x86-64 has a download, and only there does the program fetch lla
 - The weights are fixed. What varies from token to token is the **activations**, and those are what the page shows.
 - Brightness is a neuron's strength compared with its own usual level. **It is not importance.**
 - The brain shape is drawn. A language model has no physical layout. **Layer by layer** is the exception: it is computed from the model's own output matrix, and nothing about it is drawn.
-- The areas come from running 60 chats on six topics and filing each neuron under the topic it responded to most. In 24 further chats, the matching area lit up most every time, in SmolLM2 and in the four others tested. Neurons without a clear favorite are called General.
+- The areas come from running 60 chats on six topics and filing each neuron under the topic it responded to most. Since 1.13.0 the topics are about cyber forensics: code, logs and time, disks and memory, networks, people, and case stories. A model set up before that has to be set up again. How often the matching area lights up most in 24 further chats is shown when a model is set up; with the everyday topics used before, it was every time in SmolLM2 and in the four others tested. Neurons without a clear favorite are called General.
 - Findings about single neurons do not carry over to other models.
 
 For SmolLM2, the small model that the engine's tests and `synapse-cli` use:
@@ -408,6 +408,9 @@ shows **two signals, and never adds them up into one**:
   within 15, and is *inconclusive* otherwise.
 
 The page **Altered?** shows both. Asking takes 5 to 10 minutes for a small model the first time.
+
+**The figures below were measured with the everyday questions used before 1.13.0.** The questions are now about computer
+crime and its investigation, and have not been measured yet.
 
 The rule was set with five profiles of an earlier version and fixed in a commit. Then these seven
 copies were measured. Three of them, both Granite copies and the altered Qwen, had been among those five

@@ -1150,7 +1150,7 @@ fn check(shelf: &Shelf, ollama: &Ollama, model: &str) -> Result<()> {
     println!("{model}: areas right in {right} of {tests} chats");
     let mut session = Session::new(model.into(), replay, lesson)?;
     for text in [
-        "What is 12 plus 30?",
+        "How many seconds are in 3 minutes?",
         "Now reply with only these: 🐋 Paris 🫎",
     ] {
         println!("  > {text}");

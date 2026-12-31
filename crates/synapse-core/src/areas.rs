@@ -39,6 +39,20 @@ impl Area {
             Self::General => "General",
         }
     }
+
+    /// What this area stands for in Synapse Scope, which asks about cyber forensics. The names above
+    /// belong to the map that comes with SmolLM2, which was made with other questions.
+    pub fn theme(self) -> &'static str {
+        match self {
+            Self::Code => "Code",
+            Self::Numbers => "Logs and time",
+            Self::BodyAndNature => "Disks and memory",
+            Self::Places => "Networks",
+            Self::Feelings => "People",
+            Self::Stories => "Case stories",
+            Self::General => "General",
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

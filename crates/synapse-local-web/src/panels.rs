@@ -19,10 +19,10 @@ use crate::viewer::{CLEARLY, Response, Speaker, leader};
 use crate::{grouped, unit_word};
 
 const IDEAS: [&str; 4] = [
-    "I feel nervous about my new job",
-    "What is 12 plus 30?",
-    "Write a Python loop that counts to 5",
-    "Tell me a story about a whale in Paris",
+    "What does a prefetch file show an investigator?",
+    "How many seconds are there between 09:15:20 and 09:18:05?",
+    "Write a YARA rule that finds the text evil.dll",
+    "I clicked a strange link and I am worried",
 ];
 
 /// A head by its place in the list of all of them. People count from 1.
@@ -337,12 +337,12 @@ pub fn TheResponse(scope: Scope) -> impl IntoView {
         let share = |area: Area| percent(shares[area as usize]);
         match areas[..] {
             [] => "No area stood out in this reply.".into(),
-            [first] => format!("{} led on {} of the reply.", first.name(), share(first)),
+            [first] => format!("{} led on {} of the reply.", first.theme(), share(first)),
             [first, second, ..] => format!(
                 "{} led on {} of the reply, then {} on {}.",
-                first.name(),
+                first.theme(),
                 share(first),
-                second.name(),
+                second.theme(),
                 share(second)
             ),
         }
@@ -358,7 +358,7 @@ pub fn TheResponse(scope: Scope) -> impl IntoView {
                 class="said"
                 class:cur=move || current.get() == index
                 style:border-bottom-color=lead.map(|(area, _)| area_color(area))
-                title=lead.map(|(area, level)| format!("{}: {level:.1}×", area.name()))
+                title=lead.map(|(area, level)| format!("{}: {level:.1}×", area.theme()))
                 on:click=move |_| scope.update(|v| v.jump(index))
             >
                 {text}
@@ -367,7 +367,7 @@ pub fn TheResponse(scope: Scope) -> impl IntoView {
     };
     let row = move |area: Area| {
         view! {
-            <span class="name"><i style:background=area_color(area)></i>{area.name()}</span>
+            <span class="name"><i style:background=area_color(area)></i>{area.theme()}</span>
             <span class="num small mean">{move || (area != Area::General).then(|| match shares.with(|s| s[area as usize]) { 0.0 => "0%".into(), share => percent(share) })}</span>
         }
     };
@@ -457,7 +457,7 @@ pub fn Areas(scope: Scope) -> impl IntoView {
         view! {
             <div class="area">
                 <i style:background=area_color(area)></i>
-                <span>{area.name()}</span>
+                <span>{area.theme()}</span>
                 <span class="num small">{move || format!("{:.1}×", level())}</span>
                 <div class="bar">
                     // The tick, at 40%, is the area's own average.
@@ -686,7 +686,7 @@ pub fn Units(scope: Scope, unit: Unit, per_layer: usize) -> impl IntoView {
                     {format!(
                         "{}, {} area. {level:.1}× its usual strength on this token.",
                         name(id),
-                        area.name()
+                        area.theme()
                     )}
                 </div>
                 <div>"Strongest here on: " {words}</div>

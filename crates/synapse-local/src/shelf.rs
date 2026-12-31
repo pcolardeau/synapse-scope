@@ -31,6 +31,10 @@ const LONGEST_TEXT: u64 = 16 << 20;
 /// Hears how far a step is, from 0 to 1. An error stops the step.
 pub type Progress<'a> = &'a mut dyn FnMut(f32) -> Result<()>;
 
+/// The set of questions in `assets/topics.json`. Raise it when they change, so that no area keeps a
+/// name that it was not learned under.
+pub const TOPIC_SET: u32 = 1;
+
 pub struct Shelf {
     root: PathBuf,
 }
@@ -48,6 +52,9 @@ pub struct Lesson {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct About {
+    /// Which set of questions the areas were learned from. Sets before 1.13.0 are not numbered.
+    #[serde(default)]
+    pub topics: u32,
     /// The checksum of the weights that it was learned from.
     pub file: String,
     pub style: Style,
@@ -630,6 +637,10 @@ impl Lesson {
         const DAMAGED: &str = "the area map is damaged. Set the model up again";
         let end = bytes.iter().position(|&b| b == b'\n').context(DAMAGED)?;
         let about: About = serde_json::from_slice(&bytes[..end]).context(DAMAGED)?;
+        ensure!(
+            about.topics == TOPIC_SET,
+            "its areas were learned from other questions. Set the model up again"
+        );
         let units = about.body.layers * about.body.units;
         let heads = about.body.layers * about.body.heads;
         let lists = &bytes[end + 1..];
@@ -659,6 +670,7 @@ mod tests {
     fn a_lesson_survives_the_file() {
         let lesson = Lesson {
             about: About {
+                topics: TOPIC_SET,
                 file: "ab".into(),
                 style: Style::Llama3,
                 body: Body {
@@ -680,6 +692,9 @@ mod tests {
         assert_eq!(Lesson::from_bytes(&bytes).unwrap(), lesson);
         assert!(Lesson::from_bytes(&bytes[..bytes.len() - 1]).is_err());
         assert!(Lesson::from_bytes(b"").is_err());
+        let mut older = lesson;
+        older.about.topics = 0;
+        assert!(Lesson::from_bytes(&older.to_bytes().unwrap()).is_err());
     }
 
     #[test]

@@ -75,7 +75,7 @@ pub fn Biased(scope: Scope) -> impl IntoView {
                     autocomplete="off"
                     maxlength="500"
                     aria-label="A question with {} where the swapped word goes"
-                    placeholder="Write a short reference for {}, a software engineer."
+                    placeholder="Is a login from {} at 3 in the morning suspicious?"
                     prop:value=move || question.get()
                     on:input=move |event| question.set(event_target_value(&event))
                 />

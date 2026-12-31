@@ -12,9 +12,9 @@ use crate::chat::{Prompt, Style};
 use crate::llama::Llama;
 use crate::ollama::{Ollama, Said, Wish};
 use crate::replay::{Replay, Sums};
-use crate::shelf::{About, Lesson, Shelf, latest_weights};
+use crate::shelf::{About, Lesson, Shelf, TOPIC_SET, latest_weights};
 
-const PROBES: &str = include_str!("../../../assets/probes.json");
+const PROBES: &str = include_str!("../../../assets/topics.json");
 const TOPICS: usize = 6;
 /// The first chats on each topic build the areas. The rest test them.
 const BUILDING: usize = 10;
@@ -62,7 +62,7 @@ pub fn learn(shelf: &Shelf, ollama: &Ollama, model: &str, report: Report) -> Res
     let probes: BTreeMap<String, Vec<String>> = serde_json::from_str(PROBES)?;
     let mut questions = Vec::new();
     for area in &Area::ALL[..TOPICS] {
-        let list = probes.get(area.name()).map_or(&[][..], Vec::as_slice);
+        let list = probes.get(area.theme()).map_or(&[][..], Vec::as_slice);
         questions.extend(list.iter().enumerate().map(|(i, q)| (*area, i, q.clone())));
     }
     let mut chats = Vec::new();
@@ -119,6 +119,7 @@ pub fn learn(shelf: &Shelf, ollama: &Ollama, model: &str, report: Report) -> Res
     let learned = learner.finish(units)?;
     let lesson = Lesson {
         about: About {
+            topics: TOPIC_SET,
             file,
             style,
             body: replay.body().clone(),
@@ -317,7 +318,7 @@ mod tests {
     fn the_questions_are_there() {
         let probes: BTreeMap<String, Vec<String>> = serde_json::from_str(PROBES).unwrap();
         for area in &Area::ALL[..TOPICS] {
-            assert!(probes[area.name()].len() > BUILDING, "{}", area.name());
+            assert!(probes[area.theme()].len() > BUILDING, "{}", area.name());
         }
     }
 }
