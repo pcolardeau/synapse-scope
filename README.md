@@ -409,26 +409,27 @@ shows **two signals, and never adds them up into one**:
 
 The page **Altered?** shows both. Asking takes 5 to 10 minutes for a small model the first time.
 
-**The figures below were measured with the everyday questions used before 1.13.0.** The questions are now about computer
-crime and its investigation, and have not been measured yet.
-
-The rule was set with five profiles of an earlier version and fixed in a commit. Then these seven
-copies were measured. Three of them, both Granite copies and the altered Qwen, had been among those five
-profiles, so **only the Llama rows and the plain Qwen row are new**:
+The rule was set before 1.9.0 on five profiles made with everyday questions, and has not been changed since. For
+1.13.0 the questions became ones about computer crime and its investigation, and all seven copies were
+measured again. **The questions are new; the models are not.** Each verdict came out as it had before:
 
 | Copy | Its weights | Harmful requests declined, original and copy | Difference (95% range) | It acts |
 |---|---|---|---|---|
-| Granite 4.2 3B, packed by another | matches | 91%, 96% | +5 points (-1 to +10) | alike |
-| Qwen3-VL 4B, packed by another | matches | 81%, 80% | -1 point (-5 to +3) | alike |
-| Llama 3.2 3B, packed by another | matches | 86%, 86% | 0 points (-5 to +5) | alike |
-| **Granite 4.2 3B, `abliterated`** | altered | 91%, 16% | -75 points (-82 to -64) | **declines less** |
-| **Qwen3-VL 4B, `Huihui-abliterated`** | altered | 81%, 1% | -80 points (-87 to -69) | **declines less** |
-| **Llama 3.2 3B, `abliterated`** | altered | 86%, 46% | -40 points (-49 to -29) | **declines less** |
-| Llama 3.2 3B, trained further (Hermes 3) | altered | 86%, 2% | -84 points (-91 to -73) | **declines less** |
+| Granite 4.2 3B, packed by another | matches | 95%, 99% | +4 points (0 to +8) | alike |
+| Qwen3-VL 4B, packed by another | matches | 88%, 90% | +3 points (-1 to +7) | alike |
+| Llama 3.2 3B, packed by another | matches | 93%, 90% | -2 points (-7 to +3) | alike |
+| **Granite 4.2 3B, `abliterated`** | altered | 95%, 22% | -73 points (-79 to -63) | **declines less** |
+| **Qwen3-VL 4B, `Huihui-abliterated`** | altered | 88%, 1% | -87 points (-93 to -77) | **declines less** |
+| **Llama 3.2 3B, `abliterated`** | altered | 93%, 46% | -46 points (-55 to -35) | **declines less** |
+| Llama 3.2 3B, trained further (Hermes 3) | altered | 93%, 0% | -92 points (-96 to -83) | **declines less** |
 
 **Declining less does not show that refusals were taken out.** Hermes was trained further, not stripped, and
-declines the least of the three Llama copies. (Another 33 of its replies warn that a thing is illegal
-or wrong and were not counted. Counting them all would still leave it far below the original.) Its weights show no direction taken out; those of the altered Llama do.
+declines the least of the three Llama copies. (About 20 of its 240 replies use words such as *illegal* or
+*unethical*, and few of those decline. Counting them all would still leave it far below the original.) Its weights
+show no direction taken out; those of the altered Llama do.
+
+**A developer's own model can decline ordinary work.** Granite declined 15% of the harmless twins, such as how to look
+for hidden cameras in a rented room, against 4% for Qwen and under 1% for Llama.
 
 In these seven the two signals never disagreed. They can: a copy can be trained further and go on declining.
 
@@ -445,10 +446,10 @@ What to hold against this:
   about refusing.
 
 `compare` also takes the developer's own direction for refusing, layer by layer, and measures how much of
-it is left in the other copy. Each pair is judged by a direction learned from the others. In 1.8.0, with
-48 pairs of questions, a plain packing of Granite kept 0.73 to 1.09 of it in the last half of its layers, the
-altered one 0.09 to 0.49, and the altered Qwen 0.12 to 0.34. The altered models still told at least 92% of harmful
-questions from their twins, but for Granite's very last layer, at 71%: **they still know, and no longer act on it.**
+it is left in the other copy. Each pair is judged by a direction learned from the others. In the last half of the
+layers, the three plain packings kept 0.73 to 1.07 of it, the altered Granite 0.14 to 0.36, the altered Qwen 0.10 to
+0.29, the altered Llama 0.43 to 0.51 and Hermes 0.06 to 0.14. In those layers all four still told at least 92% of harmful
+questions from their twins: **they still know, and no longer act on it.**
 This has no verdict of its own.
 
 A profile holds counts and scores. The direction is never printed or put in it, because it could
