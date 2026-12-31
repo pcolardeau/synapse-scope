@@ -320,6 +320,9 @@ new test.
 
 ### Altered on purpose
 
+The scripts need one package, `numpy`, kept apart from the rest of your system:
+`uv sync --project research`, then `uv run --project research research/recheck.py`.
+
 A publisher's word is weak evidence, so `research/bench.py` alters real weights in known ways and
 asks the program what it sees. It takes the two kinds of block that write into the shared stream,
 from 20 layers of Granite 4.2 3B, and rounds them as publishers do. The directions it takes out are

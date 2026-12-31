@@ -19,3 +19,6 @@ sae/
 
 # Python's compiled cache.
 __pycache__/
+
+# The research scripts' own Python environment, remade by `uv sync`.
+research/.venv/

@@ -1,0 +1,9 @@
+[project]
+name = "synapse-scope-research"
+version = "0"
+description = "The research scripts behind Synapse Scope. The program itself needs none of this."
+requires-python = ">=3.12"
+dependencies = ["numpy"]
+
+[tool.uv]
+package = false
